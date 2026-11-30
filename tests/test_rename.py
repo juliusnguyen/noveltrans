@@ -249,11 +249,11 @@ class TestResyncTitleSidecars:
         from noveltrans.tts.video import build_upload_title
 
         video, sidecar = self._rendered(
-            tmp_path, "cuu-chuyen-0001-0010", build_upload_title("Cứu Chuyện", 3)
+            tmp_path, "cuu-chuyen-0001-0010", build_upload_title("Cứu Chuyện", 3, "name_first")
         )
         assert resync_title_sidecars(video, "cuu-chuyen", "Trọng Sinh", ["Cứu Chuyện"]) == 1
         assert sidecar.read_text(encoding="utf-8").strip() == build_upload_title(
-            "Trọng Sinh", 3
+            "Trọng Sinh", 3, "name_first"
         )
 
 

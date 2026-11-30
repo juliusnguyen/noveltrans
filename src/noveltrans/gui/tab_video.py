@@ -576,6 +576,18 @@ class VideoTab(QWidget):
         self.upload_comment_enabled.toggled.connect(self._save_upload_comment_choice)
         self.upload_comment_text.textChanged.connect(self._save_upload_comment_choice)
 
+        # Per-novel monetization switch (feature 117). On by default (user's choice); it
+        # also answers Studio's ad-suitability questionnaire with "none of the above".
+        self.upload_monetize = QCheckBox("Bật kiếm tiền khi đăng")
+        self.upload_monetize.setToolTip(
+            "Chỉ dành cho kênh đã tham gia Chương trình Đối tác YouTube. Ở bước Kiếm tiền "
+            "sẽ chọn “Bật”, và ở bước Mức độ phù hợp với quảng cáo sẽ chọn “Không có nội "
+            "dung nào ở trên” rồi gửi. Hãy bỏ chọn nếu truyện có nội dung bạo lực, tình dục, "
+            "ngôn từ thô tục… Kênh chưa bật kiếm tiền thì bước này được bỏ qua kèm cảnh "
+            "báo; video vẫn được tải lên."
+        )
+        self.upload_monetize.toggled.connect(self._save_upload_monetize_choice)
+
         self.upload_button = QPushButton("⬆️ Tải lên YouTube")
         self.upload_button.setToolTip(
             "Tải mọi phần đã tạo mà chưa tải lên, tuần tự trong một cửa sổ trình duyệt."
@@ -665,6 +677,7 @@ class VideoTab(QWidget):
         inner.addLayout(sched_row)
         inner.addWidget(self.schedule_preview)
         inner.addLayout(action_row)
+        inner.addWidget(self.upload_monetize)
         comment_row = QHBoxLayout()
         comment_row.addWidget(self.upload_comment_enabled, alignment=Qt.AlignmentFlag.AlignTop)
         comment_row.addWidget(self.upload_comment_text, stretch=1)
@@ -3043,7 +3056,14 @@ class VideoTab(QWidget):
         from noveltrans.youtube_upload import DEFAULT_UPLOAD_COMMENT
 
         meta = self.project.meta if self.project is not None else None
-        enabled = bool(meta.upload_comment_enabled) if meta is not None else False
+        # A novel that never saved its comment setting starts on (117), whatever the
+        # False an older version wrote into meta.json at creation.
+        if meta is None:
+            enabled = False
+        elif meta.upload_comment is None:
+            enabled = True
+        else:
+            enabled = bool(meta.upload_comment_enabled)
         # None = this novel never saved one, so show the default; "" = cleared on purpose.
         text = (
             DEFAULT_UPLOAD_COMMENT
@@ -3058,6 +3078,21 @@ class VideoTab(QWidget):
         finally:
             self.upload_comment_enabled.blockSignals(False)
             self.upload_comment_text.blockSignals(False)
+
+    def _save_upload_monetize_choice(self, checked: bool) -> None:
+        """Remember this novel's monetization choice (feature 117)."""
+        if self.project is not None:
+            self.project.save_upload_monetize(bool(checked))
+
+    def _load_upload_monetize_for_project(self) -> None:
+        """Show the open novel's monetization choice; off when unset or no novel is open.
+        Signals blocked so loading never writes meta.json."""
+        meta = self.project.meta if self.project is not None else None
+        self.upload_monetize.blockSignals(True)
+        try:
+            self.upload_monetize.setChecked(bool(meta.upload_monetize) if meta else False)
+        finally:
+            self.upload_monetize.blockSignals(False)
 
     def _upload_comment_for_request(self) -> str:
         """The comment text to post on this upload, or "" when the novel has it off."""
@@ -3214,6 +3249,7 @@ class VideoTab(QWidget):
             )
             self.upload_visibility.setCurrentIndex(max(visibility_index, 0))
             self._load_upload_comment_for_project()
+            self._load_upload_monetize_for_project()
             self._sync_display_title()
             self._update_status_line()
         else:
@@ -3225,6 +3261,7 @@ class VideoTab(QWidget):
             self.upload_playlist.setCurrentText("")
             self.upload_visibility.setCurrentIndex(0)  # back to Riêng tư, no novel open
             self._load_upload_comment_for_project()  # no novel: shows off, never saves
+            self._load_upload_monetize_for_project()
             self.display_title_edit.clear()
             self.display_title_edit.setPlaceholderText("")
             self.status_label.setText("")
@@ -4416,6 +4453,7 @@ class VideoTab(QWidget):
             public_at=public_at,
             label=label,
             comment=self._upload_comment_for_request(),
+            monetize=self.upload_monetize.isChecked(),
         )
 
     def _start_upload(self) -> None:

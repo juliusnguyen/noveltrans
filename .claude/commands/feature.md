@@ -20,4 +20,4 @@ Start a new feature. Usage: `/feature FEATURE-NAME` or `/feature` (will prompt f
 7. Report: show the branch name, the prompt file path, and remind the user that:
    - `/plan` will generate and save an implementation plan
    - All work will be logged to `changes/NNN-FEATURE-NAME/NNN.01-HISTORY.md` (the Stop hook blocks finishing a turn if source files changed but this file wasn't updated)
-   - `/ship` will close and merge when done
+   - `/ship-pr` will close and merge when done

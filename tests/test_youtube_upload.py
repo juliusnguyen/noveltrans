@@ -4278,3 +4278,269 @@ class TestProjectReleaseLast:
         (video / "x.upload.json").write_text("{not json", encoding="utf-8")
         assert project_release_last(tmp_path) is None
 
+
+
+# -- monetization + ad suitability in the upload wizard (117) ------------------
+
+
+class _FakeWizardPage:
+    """Studio's upload wizard from DETAILS to VISIBILITY, pane by pane.
+
+    `panes` maps each step to what is on it: selector constants (matched by the exact
+    comma-joined string the code passes) and visible texts. Next advances one step unless
+    the dialog is `stuck_at` that step. The monetization trigger reads "Tắt" until the On
+    radio has been clicked.
+    """
+
+    def __init__(self, steps, panes=None, *, stuck_at=None, step_attr=None):
+        from noveltrans.youtube_upload import _NEXT_SEL
+
+        self.steps = list(steps)
+        self.index = 0
+        self.panes = panes or {}
+        self.stuck_at = stuck_at
+        self.step_attr = step_attr or {}  # step → the workflow-step value Studio reports
+        self.next_sel = _NEXT_SEL
+        self.on = False
+        self.clicked: list[str] = []
+
+    @property
+    def step(self) -> str:
+        return self.steps[min(self.index, len(self.steps) - 1)]
+
+    def _pane(self):
+        return self.panes.get(self.step, {})
+
+    def _has(self, selector: str) -> bool:
+        import re
+
+        pane = self._pane()
+        if selector == self.next_sel:
+            return self.step != "VISIBILITY"
+        if selector in pane.get("sels", ()):
+            return True
+        texts = pane.get("texts", ())
+        m = re.match(r'^:text-is\("(.*)"\)$', selector)
+        if m:
+            return m.group(1) in texts
+        m = re.match(r'^:text\("(.*)"\)$', selector)
+        if m:
+            return any(m.group(1) in t for t in texts)
+        m = re.search(r':has-text\("([^"]*)"\)', selector)
+        if m:
+            return any(m.group(1) in t for t in pane.get("buttons", ()))
+        return False
+
+    def wait_for_timeout(self, ms):
+        pass
+
+    def locator(self, selector):
+        from noveltrans.youtube_upload import _DIALOG_SEL, _MONETIZATION_ON_SEL
+
+        page = self
+
+        class _Loc:
+            first = property(lambda self: self)
+            last = property(lambda self: self)
+
+            def get_attribute(self, name, timeout=None):
+                if selector == _DIALOG_SEL:
+                    return page.step_attr.get(page.step, page.step)
+                return None
+
+            def wait_for(self, state=None, timeout=None):
+                from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
+                if not page._has(selector):
+                    raise PlaywrightTimeoutError(f"not found: {selector}")
+
+            def is_visible(self, timeout=None):
+                return page._has(selector)
+
+            def inner_text(self, timeout=None):
+                return "Bật" if page.on else "Tắt"
+
+            def click(self):
+                if not page._has(selector):
+                    raise RuntimeError(f"not clickable: {selector}")
+                page.clicked.append(selector)
+                if selector == _MONETIZATION_ON_SEL or selector == ':text-is("Bật")':
+                    page.on = True
+                if selector == page.next_sel and page.step != page.stuck_at:
+                    page.index += 1
+
+        return _Loc()
+
+
+def _ypp_panes(**overrides):
+    from noveltrans.youtube_upload import (
+        _AD_SUBMIT_SEL,
+        _MONETIZATION_DONE_SEL,
+        _MONETIZATION_ON_SEL,
+        _MONETIZATION_TRIGGER_SEL,
+    )
+
+    panes = {
+        "MONETIZATION": {"sels": {_MONETIZATION_TRIGGER_SEL, _MONETIZATION_ON_SEL,
+                                  _MONETIZATION_DONE_SEL}},
+        "AD_SUITABILITY": {"sels": {_AD_SUBMIT_SEL}, "texts": {"Không có nội dung nào ở trên"}},
+    }
+    panes.update(overrides)
+    return panes
+
+
+_YPP_STEPS = ["DETAILS", "MONETIZATION", "AD_SUITABILITY", "CHECKS", "VISIBILITY"]
+
+
+class TestMonetizationWizard:
+    def _req(self, part, monetize=True):
+        return UploadRequest(video=part, title="Phần 1", monetize=monetize)
+
+    def test_off_clicks_only_next(self, part):
+        """Regression: unticked, the wizard is walked exactly as before feature 117."""
+        from noveltrans.youtube_upload import _advance_to_visibility
+
+        page = _FakeWizardPage(_YPP_STEPS, _ypp_panes())
+        assert _advance_to_visibility(page, self._req(part, monetize=False)) == ("", "off", "")
+        assert page.step == "VISIBILITY"
+        assert set(page.clicked) == {page.next_sel}
+        assert page.on is False
+
+    def test_no_request_still_works(self):
+        from noveltrans.youtube_upload import _advance_to_visibility
+
+        page = _FakeWizardPage(["DETAILS", "CHECKS", "VISIBILITY"])
+        assert _advance_to_visibility(page) == ("", "off", "")
+        assert page.step == "VISIBILITY"
+
+    def test_ypp_turns_on_and_submits_rating(self, part):
+        from noveltrans.youtube_upload import (
+            _AD_SUBMIT_SEL,
+            _MONETIZATION_DONE_SEL,
+            _MONETIZATION_ON_SEL,
+            _MONETIZATION_TRIGGER_SEL,
+            _advance_to_visibility,
+        )
+
+        page = _FakeWizardPage(_YPP_STEPS, _ypp_panes())
+        assert _advance_to_visibility(page, self._req(part)) == ("", "on", "submitted")
+        n = page.next_sel
+        assert page.clicked == [
+            n, _MONETIZATION_TRIGGER_SEL, _MONETIZATION_ON_SEL, _MONETIZATION_DONE_SEL, n,
+            ':text-is("Không có nội dung nào ở trên")', _AD_SUBMIT_SEL, n, n,
+        ]
+        assert page.step == "VISIBILITY"
+
+    def test_channel_without_monetization_warns_and_continues(self, part):
+        from noveltrans.youtube_upload import _advance_to_visibility
+
+        page = _FakeWizardPage(["DETAILS", "CHECKS", "VISIBILITY"])
+        note, monetization, ad_rating = _advance_to_visibility(page, self._req(part))
+        assert "chưa bật kiếm tiền" in note
+        assert (monetization, ad_rating) == ("unavailable", "")
+        assert page.step == "VISIBILITY"
+
+    def test_missing_trigger_is_a_warning(self, part):
+        from noveltrans.youtube_upload import _advance_to_visibility
+
+        page = _FakeWizardPage(_YPP_STEPS, _ypp_panes(MONETIZATION={}))
+        note, monetization, _ = _advance_to_visibility(page, self._req(part))
+        assert "Không bật được kiếm tiền" in note
+        assert monetization == "failed"
+        assert page.step == "VISIBILITY"
+
+    def test_read_back_still_off_is_a_failure(self, part):
+        """The On radio was there but the click was swallowed: the label still says Tắt."""
+        from noveltrans.youtube_upload import (
+            _MONETIZATION_DONE_SEL,
+            _MONETIZATION_TRIGGER_SEL,
+            _advance_to_visibility,
+        )
+
+        panes = _ypp_panes(MONETIZATION={
+            "sels": {_MONETIZATION_TRIGGER_SEL, _MONETIZATION_DONE_SEL},
+            "texts": {"On"},  # exact "On" exists but does not flip the fake's state
+        })
+        page = _FakeWizardPage(_YPP_STEPS, panes)
+        note, monetization, _ = _advance_to_visibility(page, self._req(part))
+        assert "vẫn hiện Tắt" in note
+        assert monetization == "failed"
+
+    def test_missing_submit_is_a_warning(self, part):
+        from noveltrans.youtube_upload import _advance_to_visibility
+
+        panes = _ypp_panes(AD_SUITABILITY={"texts": {"Không có nội dung nào ở trên"}})
+        page = _FakeWizardPage(_YPP_STEPS, panes)
+        note, monetization, ad_rating = _advance_to_visibility(page, self._req(part))
+        assert (monetization, ad_rating) == ("on", "failed")
+        assert "mức độ phù hợp" in note
+        assert page.step == "VISIBILITY"
+
+    def test_unknown_step_enum_falls_back_to_heading(self, part):
+        from noveltrans.youtube_upload import _AD_SUBMIT_SEL, _advance_to_visibility
+
+        panes = _ypp_panes(AD_SUITABILITY={
+            "sels": {_AD_SUBMIT_SEL},
+            "texts": {"Mức độ phù hợp với quảng cáo", "Không có nội dung nào ở trên"},
+        })
+        page = _FakeWizardPage(_YPP_STEPS, panes, step_attr={"AD_SUITABILITY": "STEP_X"})
+        assert _advance_to_visibility(page, self._req(part))[2] == "submitted"
+
+    def test_exact_on_ignores_lookalike_labels(self, part):
+        """"Bật thông báo" contains "Bật"; only the exact label may be clicked."""
+        from noveltrans.youtube_upload import (
+            _MONETIZATION_DONE_SEL,
+            _MONETIZATION_TRIGGER_SEL,
+            _advance_to_visibility,
+        )
+
+        panes = _ypp_panes(MONETIZATION={
+            "sels": {_MONETIZATION_TRIGGER_SEL, _MONETIZATION_DONE_SEL},
+            "texts": {"Bật thông báo", "Bật"},
+        })
+        page = _FakeWizardPage(_YPP_STEPS, panes)
+        assert _advance_to_visibility(page, self._req(part))[1] == "on"
+        assert ':text-is("Bật")' in page.clicked
+        assert not any("thông báo" in c for c in page.clicked)
+
+    def test_stuck_wizard_raises_with_the_step(self, part):
+        from noveltrans.youtube_upload import _advance_to_visibility
+
+        page = _FakeWizardPage(_YPP_STEPS, _ypp_panes(), stuck_at="CHECKS")
+        with pytest.raises(YouTubeUploadError, match="CHECKS"):
+            _advance_to_visibility(page, self._req(part), video_id="abc")
+
+    def test_loop_is_bounded(self, part):
+        from noveltrans.youtube_upload import _WIZARD_MAX_STEPS, _advance_to_visibility
+
+        page = _FakeWizardPage([f"S{i}" for i in range(20)])
+        _advance_to_visibility(page, self._req(part, monetize=False))
+        assert page.clicked.count(page.next_sel) == _WIZARD_MAX_STEPS
+
+    def test_defaults(self, part):
+        from noveltrans.youtube_upload import UploadResult
+
+        assert UploadRequest(video=part, title="x").monetize is False
+        assert UploadResult(video_id="", url="", visibility="private").monetization_note == ""
+
+    def test_upload_one_records_and_reports(self, part, monkeypatch):
+        import noveltrans.youtube_upload as yu
+
+        for name in ("_open_upload_dialog", "_send_file", "_set_details",
+                     "_set_visibility", "_wait_for_bytes_uploaded", "_finish"):
+            monkeypatch.setattr(yu, name, lambda *a, **k: None)
+        monkeypatch.setattr(yu, "_grab_video_id", lambda *a, **k: "abcdefghijk")
+        monkeypatch.setattr(
+            yu, "_advance_to_visibility",
+            lambda *a, **k: ("Kênh chưa bật kiếm tiền — bỏ qua.", "unavailable", ""),
+        )
+        lines: list[str] = []
+        result = yu.upload_one(
+            None, UploadRequest(video=part, title="Phần 1", monetize=True),
+            on_progress=lines.append,
+        )
+        assert result.monetization_note.startswith("Kênh chưa bật")
+        assert any(line.startswith("⚠ Kênh chưa bật") for line in lines)
+        state = yu.read_upload_state(part)
+        assert state["monetization"] == "unavailable"
+        assert state["status"] == yu.STATE_PUBLISHED

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from PySide6.QtCore import QDate, QDateTime, QObject, QSettings, Qt, QTime, Signal
 
@@ -157,6 +159,78 @@ class TestVideoTab:
 
         tab._on_project_selected(str(path_b))
         assert tab.upload_visibility.currentData() == "private"  # safe default, no leak
+        tab.shutdown()
+
+    def test_monetize_toggle_persists_and_does_not_leak(
+        self, qapp, tmp_path, library_dir, sample_meta, sample_refs
+    ):
+        """Feature 117: per novel, on unless that novel turned it off."""
+        from dataclasses import replace
+
+        project_a = NovelProject.create(library_dir, sample_meta, sample_refs)
+        path_a = project_a.path
+        project_a.close()
+        meta_b = replace(sample_meta, url="https://example.com/novel/456", title="Novel B")
+        project_b = NovelProject.create(library_dir, meta_b, sample_refs)
+        path_b = project_b.path
+        project_b.close()
+        data_b_before = json.loads((path_b / "meta.json").read_text(encoding="utf-8"))
+
+        tab = VideoTab(_config(tmp_path))
+        tab._on_project_selected(str(path_a))
+        assert tab.upload_monetize.isChecked() is True  # fresh novel: on by default
+        tab.upload_monetize.setChecked(False)
+        reopened = NovelProject.open(path_a)
+        assert reopened.meta.upload_monetize is False
+        reopened.close()
+
+        tab._on_project_selected(str(path_b))
+        assert tab.upload_monetize.isChecked() is True  # no leak of novel A's False
+        # Loading must not save the monetize choice into novel B.
+        data_b = json.loads((path_b / "meta.json").read_text(encoding="utf-8"))
+        assert data_b.get("upload_monetize") == data_b_before.get("upload_monetize")
+        assert data_b.get("upload_monetize", True) is True
+
+        tab._on_project_selected(str(path_a))
+        assert tab.upload_monetize.isChecked() is False
+        tab.shutdown()
+
+    def _project_with_meta_json(self, library_dir, sample_meta, sample_refs, **fields):
+        """A novel whose meta.json carries `fields` as an older build might have written."""
+        project = NovelProject.create(library_dir, sample_meta, sample_refs)
+        path = project.path
+        project.close()
+        meta_path = path / "meta.json"
+        data = json.loads(meta_path.read_text(encoding="utf-8"))
+        data.update(fields)
+        meta_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        return path
+
+    def test_comment_toggle_is_on_for_a_novel_that_never_saved_a_comment(
+        self, qapp, tmp_path, library_dir, sample_meta, sample_refs
+    ):
+        """Feature 117: an older build wrote upload_comment_enabled False at creation;
+        with no comment ever saved, the toggle still shows on."""
+        path = self._project_with_meta_json(
+            library_dir, sample_meta, sample_refs,
+            upload_comment_enabled=False, upload_comment=None,
+        )
+        tab = VideoTab(_config(tmp_path))
+        tab._on_project_selected(str(path))
+        assert tab.upload_comment_enabled.isChecked() is True
+        tab.shutdown()
+
+    def test_comment_toggle_follows_a_saved_off_choice(
+        self, qapp, tmp_path, library_dir, sample_meta, sample_refs
+    ):
+        path = self._project_with_meta_json(
+            library_dir, sample_meta, sample_refs,
+            upload_comment_enabled=False, upload_comment="Cảm ơn mọi người",
+        )
+        tab = VideoTab(_config(tmp_path))
+        tab._on_project_selected(str(path))
+        assert tab.upload_comment_enabled.isChecked() is False
+        assert tab.upload_comment_text.toPlainText() == "Cảm ơn mọi người"
         tab.shutdown()
 
     def test_changing_visibility_persists_to_the_open_novel(
@@ -407,8 +481,8 @@ class TestVideoPartsList:
     ):
         path = self._project_with_audio(library_dir, sample_meta, sample_refs)
         tab = self._tab_on_project(tmp_path, path)
-        assert tab.video_list.item(0, 3).text().endswith("- Phần 1")
-        assert tab.video_list.item(2, 3).text().endswith("- Phần 3")
+        assert tab.video_list.item(0, 3).text().startswith("Phần 1 - ")
+        assert tab.video_list.item(2, 3).text().startswith("Phần 3 - ")
         tab.shutdown()
 
     def test_duration_column_sums_part_audio(
@@ -540,7 +614,7 @@ class TestVideoPartsList:
         windows = tab._windows_for_current_selection()
         # not rendered yet → computed title/description
         title, desc, _tags = tab._part_metadata(windows[0], 1, False)
-        assert title.endswith("- Phần 1")
+        assert title.startswith("Phần 1 - ")
         assert "Mục lục chương:" in desc
         # write sidecars → they win
         base = tab._part_output_path(windows[0], whole_novel=False)
@@ -1853,6 +1927,9 @@ class TestYouTubeUploadUi:
         assert request.tags == "a, b, c"
         assert request.thumbnail == out.parent / (out.stem + ".jpg")
         assert request.playlist == "Danh sách của tôi"
+        assert request.monetize is True  # on by default (117)
+        tab.upload_monetize.setChecked(False)
+        assert tab._upload_request(window, "Phần 1", 1, False, publish_at=None).monetize is False
         tab.shutdown()
 
     def test_upload_request_falls_back_when_sidecars_are_missing(
@@ -1863,7 +1940,7 @@ class TestYouTubeUploadUi:
             library_dir, sample_meta, sample_refs))
         window, _ = self._render_part(tab, 0)
         request = tab._upload_request(window, "Phần 1", 1, False, publish_at=None)
-        assert request.title.endswith("- Phần 1")  # computed, not read
+        assert request.title.startswith("Phần 1 - ")  # computed, not read
         assert request.description  # the timestamp table, computed on the fly
         assert request.thumbnail is None
         tab.shutdown()
@@ -3139,6 +3216,9 @@ class TestDisplayTitleUi:
         project.save_meta_translation(
             "[ĐM/EDIT] CHÀO MỪNG ĐẾN VỚI PHÒNG LIVESTREAM ÁC MỘNG", "mô tả", "vi"
         )
+        # Pinned to "{tên} - Phần N": the rename / order-flip / renumber scenarios built
+        # on this fixture write sidecars in that shape. The app default is part_first (117).
+        project.save_video_settings({"video_title_order": "name_first"})
         path = project.path
         project.close()
         return path

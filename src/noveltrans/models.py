@@ -78,10 +78,15 @@ class NovelMeta:
     # rather than to whatever some OTHER novel happened to have selected last.
     upload_visibility: str = ""
     # Per-novel comment posted and pinned under each video after upload (feature 111).
-    # Off until enabled. `upload_comment` None means "never saved for this novel", so the
-    # UI seeds DEFAULT_UPLOAD_COMMENT; "" means the user cleared it on purpose.
-    upload_comment_enabled: bool = False
+    # On by default (117). `upload_comment` None means "never saved for this novel", so the
+    # UI seeds DEFAULT_UPLOAD_COMMENT and shows the toggle on whatever
+    # `upload_comment_enabled` says (novels created before 117 wrote False without the
+    # user ever choosing it); "" means the user cleared the text on purpose.
+    upload_comment_enabled: bool = True
     upload_comment: str | None = None
+    # Turn monetization On in Studio's upload wizard (feature 117). On by default (user's
+    # choice); it also answers the ad-suitability questionnaire in the user's name.
+    upload_monetize: bool = True
 
     def slug_name(self) -> str:
         """The filename stem every generated file of this novel is named after.

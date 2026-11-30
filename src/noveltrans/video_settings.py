@@ -107,7 +107,7 @@ def identity_defaults() -> dict[str, Any]:
         "video_thumbnail_title_align": DEFAULT_TITLE_ALIGN,
         "video_title_scale": DEFAULT_TITLE_SCALE,
         "video_thumbnail_title_text": "",  # "" = auto-wrap the display name
-        "video_title_order": "name_first",  # "{tên} - Phần N"; see tts.video.TITLE_ORDERS
+        "video_title_order": "part_first",  # "Phần N - {tên}"; see tts.video.TITLE_ORDERS
         "video_photo_focus": DEFAULT_PHOTO_FOCUS,  # centre crop of the small photo
         "video_photo_zoom": DEFAULT_PHOTO_ZOOM,  # 1.0 = image just covers the small photo
     }
