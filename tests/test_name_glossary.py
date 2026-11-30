@@ -8,6 +8,7 @@ would destroy the only thing this file exists to provide.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
 import pytest
 
@@ -18,8 +19,13 @@ from noveltrans.name_glossary import (
     applied_glossary,
     merge_detected,
     names_path,
+    confirmed_glossary,
+    machine_reading,
     read_names,
+    rederive,
+    set_latin,
     stored_detector_version,
+    stored_latin_mode,
     write_names,
 )
 
@@ -240,3 +246,55 @@ class TestConfirmedGlossary:
 
         entries = [self._entry("尹志平", "Doãn Chí Bình", enabled=False, edited=True)]
         assert confirmed_glossary(entries) == {}
+
+
+class TestLatinMode:
+    """Feature 120 — a transliterated Western name can be written in Latin (Avery)."""
+
+    AVERY = NameEntry(source="艾芙瑞", reading="Ngải Phù Thụy", auto="Ngải Phù Thụy", count=162)
+
+    def test_latin_round_trips_and_old_files_read_empty(self, tmp_path):
+        write_names(tmp_path, [NameEntry(source="艾芙瑞", reading="Avery", latin="Avery")])
+        assert read_names(tmp_path)[0].latin == "Avery"
+        names_path(tmp_path).write_text(
+            json.dumps({"names": [{"source": "江城", "reading": "Giang Thành"}]}),
+            encoding="utf-8",
+        )
+        assert read_names(tmp_path)[0].latin == ""
+        assert stored_latin_mode(tmp_path) is True, "Latin mode is the default"
+
+    def test_the_mode_is_kept_when_not_given(self, tmp_path):
+        write_names(tmp_path, [self.AVERY], latin_mode=False)
+        write_names(tmp_path, [self.AVERY])
+        assert stored_latin_mode(tmp_path) is False
+
+    def test_machine_reading_follows_the_mode(self):
+        entry = replace(self.AVERY, latin="Avery")
+        assert machine_reading(entry, True) == "Avery"
+        assert machine_reading(entry, False) == "Ngải Phù Thụy"
+        # a Chinese name never takes a Latin spelling, even if one was stored
+        assert machine_reading(NameEntry(source="林雨彤", reading="x", auto="Lâm Vũ Đồng",
+                                         latin="Lin"), True) == "Lâm Vũ Đồng"
+
+    def test_set_latin_moves_unedited_entries_only(self):
+        edited = NameEntry(source="安格瑞", reading="Angry", auto="An Cách Thụy", edited=True)
+        out = _by_source(set_latin([self.AVERY, edited],
+                                   {"艾芙瑞": "Avery", "安格瑞": "Angrie"}, True))
+        assert out["艾芙瑞"].reading == "Avery"
+        assert out["安格瑞"].reading == "Angry", "a hand edit was overwritten"
+        assert out["安格瑞"].latin == "Angrie"
+
+    def test_turning_the_mode_off_restores_han_viet(self):
+        entry = replace(self.AVERY, reading="Avery", latin="Avery")
+        assert rederive([entry], False)[0].reading == "Ngải Phù Thụy"
+
+    def test_a_redetect_keeps_the_latin_reading(self):
+        entry = replace(self.AVERY, reading="Avery", latin="Avery")
+        merged = merge_detected([entry], [("艾芙瑞", "Ngải Phù Thụy", 170)], latin_mode=True)
+        assert merged[0].reading == "Avery"
+        assert merged[0].count == 170
+
+    def test_machine_latin_is_substituted_but_not_used_by_qc(self):
+        entry = replace(self.AVERY, reading="Avery", latin="Avery")
+        assert applied_glossary([entry]) == {"艾芙瑞": "Avery"}
+        assert confirmed_glossary([entry]) == {}

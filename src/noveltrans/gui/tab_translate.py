@@ -830,7 +830,10 @@ class TranslateTab(QWidget):
         self._save_preview_edits()
         self._save_original_edits()
 
-        dialog = NameGlossaryDialog(self.project, self)
+        dialog = NameGlossaryDialog(
+            self.project, self, engine=self.engine_combo.currentData() or "",
+            config=self.config,
+        )
         self._names_dialog = dialog
         dialog.applied.connect(self._on_replacements_applied)  # same refresh as find/replace
         dialog.retranslate_requested.connect(self._retranslate_indices)

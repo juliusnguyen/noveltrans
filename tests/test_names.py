@@ -246,3 +246,21 @@ class TestWordTailSurnames:
         }
         for name, corpus in cases.items():
             assert name in extract_names(corpus), name
+
+
+class TestForeignDetection:
+    """Feature 120 — Latin mode also finds transliterations with no Chinese surname."""
+
+    def _corpus(self) -> str:
+        return "".join(f"「梵拉陛下，第{i}次了。」\n那天，江妤看着梵拉走了。\n" for i in range(12))
+
+    def test_foreign_mode_adds_surnameless_names(self):
+        from noveltrans.translators.names import detect_names
+
+        found = {name: reading for name, reading, _c in detect_names(self._corpus(), foreign=True)}
+        assert found.get("梵拉") == "Phạm Lạp"
+
+    def test_without_foreign_mode_nothing_changes(self):
+        from noveltrans.translators.names import detect_names
+
+        assert "梵拉" not in {n for n, _r, _c in detect_names(self._corpus())}

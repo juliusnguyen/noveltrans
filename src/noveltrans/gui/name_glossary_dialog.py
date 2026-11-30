@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
+    QCheckBox,
     QDialog,
     QHBoxLayout,
     QHeaderView,
@@ -35,14 +36,31 @@ from noveltrans.find_replace import FIELD_TRANSLATED, FIELD_TRANSLATED_TITLE, sc
 from noveltrans.name_glossary import (
     ORIGIN_MANUAL,
     NameEntry,
+    latin_candidates,
+    machine_reading,
     merge_detected,
     read_names,
+    rederive,
+    set_latin,
+    stored_latin_mode,
     write_names,
 )
 from noveltrans.gui.widgets import SortableItem, enable_table_sorting
-from noveltrans.gui.workers import NameScanWorker
+from noveltrans.gui.workers import CompletionWorker, NameScanWorker
 from noveltrans.storage import NovelProject
+from noveltrans.translators.foreign_names import (
+    SUGGEST_SHARE,
+    build_latin_prompt,
+    context_snippet,
+    foreign_share,
+    looks_transliterated,
+    parse_latin_reply,
+)
 from noveltrans.translators.names import to_hanviet
+
+# Workers still inside an engine call when the dialog closed: kept alive until they finish,
+# so Qt does not destroy a running thread.
+_DETACHED: set = set()
 
 _COL_SOURCE = 0  # also carries the "use this name" checkbox
 _COL_READING = 1
@@ -60,7 +78,9 @@ class NameGlossaryDialog(QDialog):
     applied = Signal(set)  # {chapter index, …} rewritten in place
     retranslate_requested = Signal(list)  # [chapter index, …] to translate again
 
-    def __init__(self, project: NovelProject, parent=None):
+    def __init__(
+        self, project: NovelProject, parent=None, *, engine: str = "", config=None
+    ):
         super().__init__(parent)
         self.setWindowTitle("Tên nhân vật")
         self.resize(760, 540)
@@ -69,10 +89,36 @@ class NameGlossaryDialog(QDialog):
         self._original = {e.source: e.reading for e in self._entries}
         self._scan_worker: NameScanWorker | None = None
         self._rescanned = False  # a "Dò lại" ran with the current detector
+        # Feature 120: the translate tab's engine, asked for Latin spellings of foreign names.
+        self._engine = engine
+        self.config = config
+        self._latin_worker: CompletionWorker | None = None
+        self._latin_asked: list[str] = []
         self._filling = False  # guards the itemChanged handler against its own writes
 
         self.header = QLabel("")
         self.header.setWordWrap(True)
+
+        self.latin_check = QCheckBox(
+            "Tên phương Tây giữ dạng Latin (Avery thay vì Ngải Phù Thụy)"
+        )
+        self.latin_check.setToolTip(
+            "Cho truyện bối cảnh phương Tây: tên phiên âm như 艾芙瑞, 梵拉 sẽ được viết bằng "
+            "tên Latin gốc thay vì đọc Hán-Việt từng chữ. Bấm “Đề xuất tên Latin” để AI "
+            "gợi ý, rồi kiểm tra trước khi Lưu."
+        )
+        self.latin_check.setChecked(stored_latin_mode(project.path))
+        # The file's `edited` flags are trusted here (the table's are derived later), so an
+        # unedited entry is shown with the proposal for the current mode, not a stale one.
+        self._entries = rederive(self._entries, self.latin_check.isChecked())
+        self.latin_check.toggled.connect(self._on_latin_toggled)
+        self.latin_button = QPushButton("✨ Đề xuất tên Latin")
+        self.latin_button.setToolTip(
+            "Hỏi AI (engine đang chọn ở tab Dịch) tên Latin gốc của các tên phiên âm "
+            "chưa có. Một lần gọi; bạn xem lại trước khi Lưu."
+        )
+        self.latin_button.clicked.connect(self._ask_latin)
+        self.latin_button.setEnabled(self.latin_check.isChecked())
 
         self.table = QTableWidget(0, 4)
         self.table.setHorizontalHeaderLabels(
@@ -111,8 +157,14 @@ class NameGlossaryDialog(QDialog):
         buttons.addWidget(self.save_button)
         buttons.addWidget(self.close_button)
 
+        latin_row = QHBoxLayout()
+        latin_row.addWidget(self.latin_check)
+        latin_row.addStretch(1)
+        latin_row.addWidget(self.latin_button)
+
         layout = QVBoxLayout(self)
         layout.addWidget(self.header)
+        layout.addLayout(latin_row)
         layout.addWidget(self.table, stretch=1)
         layout.addLayout(buttons)
 
@@ -150,8 +202,11 @@ class NameGlossaryDialog(QDialog):
             reading.setToolTip("Bạn đã sửa cách viết này — máy sẽ không ghi đè.")
         self.table.setItem(row, _COL_READING, reading)
 
-        auto = QTableWidgetItem(entry.auto or "— không đọc được")
+        proposal = machine_reading(entry, self._latin_on())
+        auto = QTableWidgetItem(proposal or "— không đọc được")
         auto.setFlags(auto.flags() & ~Qt.ItemFlag.ItemIsEditable)
+        if proposal and proposal != entry.auto and entry.auto:
+            auto.setToolTip(f"Hán-Việt: {entry.auto}")
         self.table.setItem(row, _COL_AUTO, auto)
 
         # Keyed on the number: "—" and "12" and "9" do not sort as text.
@@ -166,13 +221,29 @@ class NameGlossaryDialog(QDialog):
             )
             return
         used = sum(1 for e in self._entries if e.enabled and e.reading)
-        self.header.setText(
+        text = (
             f"{len(self._entries)} tên, {used} tên đang được dùng khi dịch. "
             "Sửa cột “Cách viết” để ghim cách viết bạn muốn — lần dò sau sẽ không ghi đè."
         )
+        share = foreign_share({e.source: e.count for e in self._entries})
+        if not self._latin_on() and share >= SUGGEST_SHARE:
+            text += (
+                f"\n💡 Truyện này có vẻ bối cảnh phương Tây ({share:.0%} số lần gặp tên là "
+                "tên phiên âm) — thử bật “Tên phương Tây giữ dạng Latin”."
+            )
+        self.header.setText(text)
 
-    def _rows(self) -> list[NameEntry]:
-        """The table's current state, as entries. `edited` is derived, never trusted."""
+    def _latin_on(self) -> bool:
+        return self.latin_check.isChecked()
+
+    def _rows(self, latin_mode: bool | None = None) -> list[NameEntry]:
+        """The table's current state, as entries. `edited` is derived, never trusted.
+
+        `latin_mode` is the mode the table was FILLED in — the checkbox's previous state
+        while it is being toggled — since that is what "the machine's proposal" meant.
+        """
+        if latin_mode is None:
+            latin_mode = self._latin_on()
         out: list[NameEntry] = []
         for row in range(self.table.rowCount()):
             source_item = self.table.item(row, _COL_SOURCE)
@@ -191,10 +262,14 @@ class NameGlossaryDialog(QDialog):
                     auto=stored.auto if stored else "",
                     # Editing a reading back to what the machine suggested is no longer an
                     # override, so the flag comes off again and the entry resumes tracking.
-                    edited=bool(reading) and reading != (stored.auto if stored else ""),
+                    # In Latin mode the machine's proposal may be the Latin spelling, so an
+                    # unedited "Avery" must not be mistaken for a hand edit.
+                    edited=bool(reading)
+                    and reading != (machine_reading(stored, latin_mode) if stored else ""),
                     enabled=source_item.checkState() == Qt.CheckState.Checked,
                     count=stored.count if stored else 0,
                     origin=stored.origin if stored else ORIGIN_MANUAL,
+                    latin=stored.latin if stored else "",
                 )
             )
         return out
@@ -216,7 +291,10 @@ class NameGlossaryDialog(QDialog):
         try:
             reading_item = self.table.item(item.row(), _COL_READING)
             if reading_item is not None and not reading_item.text().strip():
-                reading_item.setText(to_hanviet(source) or "")
+                # A transliteration typed in Latin mode wants a Latin name, which only the
+                # user (or "Đề xuất tên Latin") can supply — a Hán-Việt pre-fill would be wrong.
+                if not (self._latin_on() and looks_transliterated(source)):
+                    reading_item.setText(to_hanviet(source) or "")
             occurrences = sum(
                 (c.content or "").count(source) for c in self.project.chapters()
             )
@@ -249,7 +327,9 @@ class NameGlossaryDialog(QDialog):
             return
         self.scan_button.setEnabled(False)
         self.header.setText("Đang dò tên nhân vật trong toàn bộ truyện…")
-        self._scan_worker = NameScanWorker(self.project.path, self)
+        self._scan_worker = NameScanWorker(
+            self.project.path, self, latin_mode=self._latin_on()
+        )
         self._scan_worker.scanned.connect(self._on_scanned)
         self._scan_worker.start()
 
@@ -259,9 +339,73 @@ class NameGlossaryDialog(QDialog):
         # Merge into what the table currently shows, not into what was last saved, so an
         # edit made just before pressing "Dò lại" is not thrown away.
         self._entries = merge_detected(
-            self._rows(), [(e.source, e.auto, e.count) for e in detected]
+            self._rows(), [(e.source, e.auto, e.count) for e in detected],
+            latin_mode=self._latin_on(),
         )
         self._reload_table()
+
+    # ------------------------------------------------------------------ Latin names
+
+    def _on_latin_toggled(self, on: bool) -> None:
+        self.latin_button.setEnabled(on)
+        self._entries = rederive(self._rows(latin_mode=not on), on)
+        self._reload_table()
+        if on and not self._rescanned:
+            # Surname-less transliterations (梵拉) are only found by a scan in Latin mode.
+            self._rescan()
+
+    def _ask_latin(self) -> None:
+        if self._latin_worker is not None and self._latin_worker.isRunning():
+            return
+        candidates = latin_candidates(self._rows())
+        if not candidates:
+            QMessageBox.information(
+                self, "Đề xuất tên Latin",
+                "Không có tên phiên âm nào cần đề xuất (đã có tên Latin, đã sửa tay, hoặc "
+                "đang tắt). Bấm “Dò lại từ bản gốc” nếu nghĩ còn tên bị sót.",
+            )
+            return
+        if not self._engine or self.config is None:
+            QMessageBox.information(
+                self, "Đề xuất tên Latin", "Hãy chọn một engine AI ở tab Dịch trước."
+            )
+            return
+        corpus = "\n".join(c.content for c in self.project.chapters() if c.content)
+        items = [(e.source, context_snippet(corpus, e.source)) for e in candidates]
+        self._latin_asked = [e.source for e in candidates]
+        engine = self._engine
+        self._latin_worker = CompletionWorker(
+            engine,
+            build_latin_prompt(items),
+            api_key=self.config.claude_api_key,
+            model=self.config.model_for_engine(engine),
+            cli_command=self.config.cli_command_for(engine),
+            base_url=self.config.lmstudio_url if engine == "lmstudio" else "",
+            parent=self,
+        )
+        self._latin_worker.finished_ok.connect(self._on_latin_reply)
+        self._latin_worker.failed.connect(self._on_latin_failed)
+        self.latin_button.setEnabled(False)
+        self.header.setText(f"Đang hỏi AI tên Latin cho {len(items)} tên…")
+        self._latin_worker.start()
+
+    def _on_latin_reply(self, reply: str) -> None:
+        self.latin_button.setEnabled(self._latin_on())
+        proposals = parse_latin_reply(reply, self._latin_asked)
+        self._entries = set_latin(self._rows(), proposals, self._latin_on())
+        self._reload_table()
+        missing = len(self._latin_asked) - len(proposals)
+        self.header.setText(
+            self.header.text()
+            + f"\n✨ Đã nhận {len(proposals)} tên Latin"
+            + (f" ({missing} tên AI không chắc — điền tay nếu cần)" if missing else "")
+            + ". Kiểm tra cột “Cách viết” rồi bấm Lưu."
+        )
+
+    def _on_latin_failed(self, message: str) -> None:
+        self.latin_button.setEnabled(self._latin_on())
+        self._refresh_header()
+        QMessageBox.warning(self, "Đề xuất tên Latin", message)
 
     def _save(self) -> None:
         entries = self._rows()
@@ -281,6 +425,14 @@ class NameGlossaryDialog(QDialog):
             for e in entries
             if e.source in self._original and self._original[e.source] != e.reading
         ]
+        # A name that is new to the list (梵拉, found by the Latin-mode scan) was translated
+        # before with the engine's Hán-Việt guess, so offer to repair that one too.
+        changed += [
+            (e.source, e.auto, e.reading)
+            for e in entries
+            if e.source not in self._original and e.enabled and e.auto and e.reading
+            and e.reading != e.auto
+        ]
         from noveltrans.translators.names import DETECTOR_VERSION
 
         # Only a rescan in this dialog brings the list up to the current detector; a save of
@@ -289,6 +441,8 @@ class NameGlossaryDialog(QDialog):
             self.project.path, entries,
             chapters_scanned=self.project.counts()["total"],
             detector_version=DETECTOR_VERSION if self._rescanned else None,
+            latin_mode=self._latin_on(),
+            content_chapters=self.project.counts()["downloaded"] if self._rescanned else None,
         )
         self._entries = entries
         self._original = {e.source: e.reading for e in entries}
@@ -350,6 +504,18 @@ class NameGlossaryDialog(QDialog):
         if worker is not None and worker.isRunning():
             worker.wait(5000)
         self._scan_worker = None
+        latin = self._latin_worker
+        self._latin_worker = None
+        if latin is not None and latin.isRunning():
+            # Still inside an engine call: let it finish on its own, talking to nobody.
+            for signal in (latin.finished_ok, latin.failed):
+                try:
+                    signal.disconnect()
+                except (RuntimeError, TypeError):
+                    pass
+            latin.setParent(None)
+            _DETACHED.add(latin)
+            latin.finished.connect(lambda w=latin: _DETACHED.discard(w))
 
     def reject(self) -> None:
         self.shutdown()

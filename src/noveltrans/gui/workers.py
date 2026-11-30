@@ -394,7 +394,103 @@ class TranslateWorker(PausableWorker):
         self._address = None
         self._address_lock = threading.Lock()
         self._known_names: list[str] = []
+        self._latin_note = ""  # feature 120: western novels — see `_prepare_names`
         self._source_lang: str = "zh"
+
+    def _prepare_names(self, project, translator, total: int) -> list:
+        """The novel's name list, brought up to date before the run translates anything.
+
+        * never scanned → build and save one (feature 072);
+        * detected by an older detector (feature 118), or more chapters have text than at
+          the last detection (feature 120: a character first seen in a new batch) → re-detect;
+        * Latin mode (feature 120, on by default) → ask the engine, once per name, for the
+          Latin spelling of any transliteration that has none (艾芙瑞 → Avery).
+
+        Every step is non-fatal except reading the list: a failed AI call leaves the
+        Hán-Việt reading in place and the chapter is still translated.
+        """
+        from noveltrans.name_glossary import (
+            build_from_project,
+            read_names,
+            redetect_project,
+            stored_content_chapters,
+            stored_detector_version,
+            stored_latin_mode,
+            write_names,
+        )
+        from noveltrans.translators.names import DETECTOR_VERSION
+
+        path = project.path
+        latin = stored_latin_mode(path)
+        downloaded = project.counts()["downloaded"]
+        entries = read_names(path)
+        detected = False
+        if not entries:
+            self.progress.emit(0, total, "Đang dò tên nhân vật…")
+            entries = build_from_project(project, latin_mode=latin)
+            detected = True
+        else:
+            seen = stored_content_chapters(path)
+            if stored_detector_version(path) < DETECTOR_VERSION or (
+                seen is not None and downloaded > seen
+            ):
+                # Feature 118: a list from an older detector can hold entries the current
+                # one rejects (于一 from 集…于一身, substituted as "Vu Nhất"). The merge keeps
+                # every edited and hand-added entry and switches withdrawn auto ones off.
+                self.progress.emit(0, total, "Đang dò lại tên nhân vật…")
+                entries = redetect_project(project, entries, latin_mode=latin)
+                detected = True
+        if detected and entries:
+            write_names(
+                path, entries, chapters_scanned=total, detector_version=DETECTOR_VERSION,
+                content_chapters=downloaded,
+            )
+
+        self._latin_note = ""
+        if latin and entries:
+            entries = self._propose_latin(project, translator, entries, total)
+            from noveltrans.translators.foreign_names import SUGGEST_SHARE, foreign_share
+
+            if foreign_share({e.source: e.count for e in entries if e.enabled}) >= SUGGEST_SHARE:
+                from noveltrans.translators.foreign_names import LATIN_PROMPT_NOTE
+
+                self._latin_note = LATIN_PROMPT_NOTE
+        return entries
+
+    def _propose_latin(self, project, translator, entries: list, total: int) -> list:
+        """One completion call for the transliterations still without a Latin spelling."""
+        from noveltrans.name_glossary import (
+            latin_candidates,
+            set_latin,
+            stored_latin_asked,
+            write_names,
+        )
+        from noveltrans.translators.foreign_names import (
+            build_latin_prompt,
+            context_snippet,
+            parse_latin_reply,
+        )
+
+        if not getattr(translator, "supports_completion", False):
+            return entries  # Google: no prompt to ask, and no prompt to follow
+        asked = stored_latin_asked(project.path)
+        todo = latin_candidates(entries, skip=set(asked))
+        if not todo:
+            return entries
+        self.progress.emit(0, total, f"Đang hỏi AI tên Latin cho {len(todo)} tên…")
+        corpus = "\n".join(c.content for c in project.chapters() if c.content)
+        items = [(e.source, context_snippet(corpus, e.source)) for e in todo]
+        try:
+            reply = translator.complete(build_latin_prompt(items))
+        except Exception:  # noqa: BLE001 — a failed proposal must never stop the run
+            return entries
+        sources = [name for name, _snippet in items]
+        proposals = parse_latin_reply(reply or "", sources)
+        entries = set_latin(entries, proposals, True)
+        # Names the AI declined are remembered too, so it is not asked about them every run;
+        # "Đề xuất tên Latin" in the dialog still asks again on request.
+        write_names(project.path, entries, latin_asked=asked + sources)
+        return entries
 
     def _address_context(self, chapter, source_content: str) -> str:
         """The xưng hô rules for one chapter, "" when the novel has none that apply.
@@ -661,7 +757,11 @@ class TranslateWorker(PausableWorker):
             self._maybe_auto_detect_address(ctx.translator, chapter.index + 1, source_content)
             if self._cancelled:
                 return _TranslateResult(chapter.index, "cancelled", chapter.title)
-            context = self._address_context(chapter, source_content)
+            context = "\n\n".join(
+                part
+                for part in (self._latin_note, self._address_context(chapter, source_content))
+                if part
+            )
             # Only when non-empty, so a novel without an address table makes the same call
             # it always has.
             context_kwarg = {"context": context} if context else {}
@@ -945,12 +1045,8 @@ class TranslateWorker(PausableWorker):
     def run(self) -> None:
         from noveltrans.name_glossary import (
             applied_glossary,
-            build_from_project,
             confirmed_glossary,
             read_names,
-            redetect_project,
-            stored_detector_version,
-            write_names,
         )
         from noveltrans.translators.names import apply_glossary
 
@@ -1004,28 +1100,7 @@ class TranslateWorker(PausableWorker):
             # silently lose the substitution they have today.
             glossary: dict[str, str] = {}
             if self.target_lang == "vi":
-                from noveltrans.translators.names import DETECTOR_VERSION
-
-                entries = read_names(project.path)
-                if not entries:
-                    self.progress.emit(0, total, "Đang dò tên nhân vật…")
-                    entries = build_from_project(project)
-                    if entries:
-                        write_names(
-                            project.path, entries, chapters_scanned=total,
-                            detector_version=DETECTOR_VERSION,
-                        )
-                elif stored_detector_version(project.path) < DETECTOR_VERSION:
-                    # Feature 118: a list detected by an older detector can hold entries the
-                    # current one rejects (于一 from 集…于一身, substituted as "Vu Nhất"), and
-                    # nothing else would ever re-detect it. Once per novel; the merge keeps
-                    # every edited and hand-added entry, and switches the withdrawn auto ones off.
-                    self.progress.emit(0, total, "Đang dò lại tên nhân vật…")
-                    entries = redetect_project(project, entries)
-                    write_names(
-                        project.path, entries, chapters_scanned=total,
-                        detector_version=DETECTOR_VERSION,
-                    )
+                entries = self._prepare_names(project, translator, total)
                 glossary = applied_glossary(entries)
                 self._known_names = sorted(set(glossary.values()))
                 # The address table (feature 113) is Vietnamese-only too: its terms are
@@ -1744,9 +1819,10 @@ class NameScanWorker(QThread):
 
     scanned = Signal(list)  # list[NameEntry]
 
-    def __init__(self, project_path, parent=None):
+    def __init__(self, project_path, parent=None, *, latin_mode: bool = False):
         super().__init__(parent)
         self.project_path = project_path
+        self.latin_mode = latin_mode  # feature 120: also find surname-less 梵拉-style names
 
     def run(self) -> None:
         from noveltrans.name_glossary import build_from_project
@@ -1755,7 +1831,7 @@ class NameScanWorker(QThread):
         # Its own handle: this runs on a different thread from whoever opened the project.
         project = NovelProject.open(self.project_path)
         try:
-            entries = build_from_project(project)
+            entries = build_from_project(project, latin_mode=self.latin_mode)
         except Exception:  # noqa: BLE001 — a failed scan must not take the window down
             entries = []
         finally:

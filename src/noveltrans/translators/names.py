@@ -98,8 +98,10 @@ _DETERMINER_CHARS = set("一二三四五六七八九十兩两幾几那這这半�
 # Rejected alternatives: accepting only 3-character names (still lets 于暖暖, 于大启, 向簡攸,
 # 向日葵 through) and requiring a punctuation preceder (連 opens clauses; 于暖暖 never follows
 # punctuation). Known survivor: 連人帶 (from 連人帶馬, 2 novels) — left to the review dialog.
-DETECTOR_VERSION = 3  # bump whenever extract_names starts rejecting what it used to accept
-                      # (2: feature 118, 于/向/连; 3: feature 119, 方/萬/万)
+DETECTOR_VERSION = 4  # bump whenever extract_names starts rejecting what it used to accept
+                      # (2: feature 118, 于/向/连; 3: feature 119, 方/萬/万; 4: feature 120 —
+                      # western novels gain surname-less names, and every list records how
+                      # many chapters it was detected over)
 _FUNCTION_WORD_SURNAMES = set("于向连連")
 
 # How many times more often the given part must appear WITHOUT the surname before the pair is
@@ -319,7 +321,9 @@ def _dominant_follower(corpus: str, candidate: str) -> bool:
     return bool(re.match(f"[{_CJK}]", top_char or "")) and top_count >= 0.8 * total
 
 
-def detect_names(corpus: str, min_count: int = 5) -> list[tuple[str, str, int]]:
+def detect_names(
+    corpus: str, min_count: int = 5, *, foreign: bool = False
+) -> list[tuple[str, str, int]]:
     """`(chinese, hán-việt or "", count)` for every recurring name, in count order.
 
     Deliberately keeps the names `to_hanviet` could not convert, which `build_glossary`
@@ -331,6 +335,27 @@ def detect_names(corpus: str, min_count: int = 5) -> list[tuple[str, str, int]]:
     filled in by hand, which is why this returns them rather than filtering.
     """
     counts = extract_names(corpus, min_count)
+    if foreign:
+        # Feature 120: a novel opted in to Latin names also gets the transliterations the
+        # surname detector cannot see (梵拉, 西恩斯). Their Hán-Việt reading is still the
+        # machine's proposal; the Latin one is asked for separately and kept in `latin`.
+        #
+        # Only for a novel that is western-set on the evidence: in Chinese-setting novels the
+        # run detector finds brands (特斯拉, 勞斯萊斯) and profanity (尼瑪). Measured share of
+        # name occurrences that are transliterations: the western novel 79%, a mixed-setting
+        # one 8%, every Chinese novel ≤1.3%.
+        from noveltrans.translators.foreign_names import (
+            SUGGEST_SHARE,
+            extract_foreign_names,
+            foreign_share,
+        )
+
+        runs: dict[str, int] = {}
+        for name, count in extract_foreign_names(corpus, min_count).items():
+            if not any(name in known or known in name for known in (*counts, *runs)):
+                runs[name] = count
+        if runs and foreign_share({**counts, **runs}) >= SUGGEST_SHARE:
+            counts.update(runs)
     return [
         (name, to_hanviet(name) or "", count)
         for name, count in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
