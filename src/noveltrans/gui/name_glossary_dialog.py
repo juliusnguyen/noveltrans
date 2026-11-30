@@ -68,6 +68,7 @@ class NameGlossaryDialog(QDialog):
         self._entries: list[NameEntry] = read_names(project.path)
         self._original = {e.source: e.reading for e in self._entries}
         self._scan_worker: NameScanWorker | None = None
+        self._rescanned = False  # a "Dò lại" ran with the current detector
         self._filling = False  # guards the itemChanged handler against its own writes
 
         self.header = QLabel("")
@@ -254,6 +255,7 @@ class NameGlossaryDialog(QDialog):
 
     def _on_scanned(self, detected: list) -> None:
         self.scan_button.setEnabled(True)
+        self._rescanned = True
         # Merge into what the table currently shows, not into what was last saved, so an
         # edit made just before pressing "Dò lại" is not thrown away.
         self._entries = merge_detected(
@@ -279,7 +281,15 @@ class NameGlossaryDialog(QDialog):
             for e in entries
             if e.source in self._original and self._original[e.source] != e.reading
         ]
-        write_names(self.project.path, entries, chapters_scanned=self.project.counts()["total"])
+        from noveltrans.translators.names import DETECTOR_VERSION
+
+        # Only a rescan in this dialog brings the list up to the current detector; a save of
+        # hand edits keeps the stored version, so the translate run still re-detects it.
+        write_names(
+            self.project.path, entries,
+            chapters_scanned=self.project.counts()["total"],
+            detector_version=DETECTOR_VERSION if self._rescanned else None,
+        )
         self._entries = entries
         self._original = {e.source: e.reading for e in entries}
         self._offer_repair(changed)

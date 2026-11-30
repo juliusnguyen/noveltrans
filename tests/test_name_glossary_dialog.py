@@ -208,3 +208,29 @@ class TestRepairOffer:
 
         assert asked == [], "offered to bulk-replace a one-syllable name"
         assert project.chapter(1).translated == "Gió thổi qua."
+
+
+class TestDetectorVersion:
+    """Feature 118 — only a rescan marks the list as detected by the current detector."""
+
+    def test_saving_without_a_rescan_keeps_the_stored_version(self, qapp, project, monkeypatch):
+        from noveltrans.name_glossary import stored_detector_version
+
+        dialog = _dialog(qapp, project, monkeypatch, [
+            NameEntry(source=NAME, reading=AUTO, auto=AUTO, count=800),
+        ])
+        dialog._save()
+        assert stored_detector_version(project.path) == 0
+
+    def test_saving_after_a_rescan_records_the_current_version(
+        self, qapp, project, monkeypatch
+    ):
+        from noveltrans.name_glossary import stored_detector_version
+        from noveltrans.translators.names import DETECTOR_VERSION
+
+        dialog = _dialog(qapp, project, monkeypatch, [
+            NameEntry(source=NAME, reading=AUTO, auto=AUTO, count=800),
+        ])
+        dialog._on_scanned([NameEntry(source=NAME, reading=AUTO, auto=AUTO, count=800)])
+        dialog._save()
+        assert stored_detector_version(project.path) == DETECTOR_VERSION

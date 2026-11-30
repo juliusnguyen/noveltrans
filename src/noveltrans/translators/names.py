@@ -83,6 +83,27 @@ _TITLE_WORDS = {
 # Characters that precede measure/duration phrases (一張臉, 那段時間…).
 _DETERMINER_CHARS = set("一二三四五六七八九十兩两幾几那這这半每整成數数")
 
+# Surnames that are far more often a preposition/adverb than a family name: 于 (对于, 至于,
+# 集…于一身), 向 (看向, 走向), 连/連 (连…都). Feature 118: a reader got "khí chất và dung mạo
+# Vu Nhất" for 灵动于一身的气质 — 于一 had been learnt as a person and substituted before
+# translation. Measured over a 20-novel library, the detector produced 147 candidates starting
+# with these four characters and NOT ONE was a person: even the plausible-looking ones were a
+# preposition in front of someone else's name (对于暖暖 "as for Noãn Noãn", 忠于大启 "loyal to
+# Đại Khải", 看向簡攸 "looked at Giản Du").
+#
+# They are not removed from the surname list, which would make a real 于谦 undetectable;
+# instead a candidate starting with one of them must pass `_is_function_word_phrase`.
+# Rejected alternatives: accepting only 3-character names (still lets 于暖暖, 于大启, 向簡攸,
+# 向日葵 through) and requiring a punctuation preceder (連 opens clauses; 于暖暖 never follows
+# punctuation). Known survivor: 連人帶 (from 連人帶馬, 2 novels) — left to the review dialog.
+DETECTOR_VERSION = 2  # bump whenever extract_names starts rejecting what it used to accept
+_FUNCTION_WORD_SURNAMES = set("于向连連")
+
+# How many times more often the given part must appear WITHOUT the surname before the pair is
+# taken to be "preposition + word". 于暖暖 ~985x, 于大启 ~80x, 向簡攸 ~52x; among the library's
+# top 100 genuine names (all surnames) not one reaches 3x.
+_STANDS_ALONE_RATIO = 3
+
 
 @lru_cache(maxsize=1)
 def _word_freq() -> dict:
@@ -186,6 +207,10 @@ def extract_names(corpus: str, min_count: int = 5) -> dict[str, int]:
             continue
         if given_part in _TITLE_WORDS:
             continue
+        if candidate[0] in _FUNCTION_WORD_SURNAMES and _is_function_word_phrase(
+            corpus, candidate, given_part
+        ):
+            continue
         # Ordinary vocabulary whose first char happens to be a surname (安全, 高興, 許多…).
         #
         # ONLY for two-character candidates. A longer one has already had to survive the
@@ -212,6 +237,25 @@ def extract_names(corpus: str, min_count: int = 5) -> dict[str, int]:
             continue
         names[candidate] = count
     return names
+
+
+def _is_function_word_phrase(corpus: str, candidate: str, given_part: str) -> bool:
+    """True if `candidate` (starting with 于/向/连/連) is a preposition + word, not a person.
+
+    * the given part stands on its own far more often than after the surname — the word
+      after a preposition is ordinary vocabulary or another character's name (于一, 于暖暖);
+    * the given part holds a numeral/determiner (連成一, 于两人);
+    * the whole candidate is dictionary vocabulary at any length (向日葵, 連軸轉). The
+      famous-person reason for exempting 3-character candidates from that gate does not
+      apply: no genuine person with these surnames turned up in the measured library.
+    """
+    with_surname = corpus.count(candidate)
+    alone = corpus.count(given_part) - with_surname
+    if alone >= _STANDS_ALONE_RATIO * with_surname:
+        return True
+    if any(char in _DETERMINER_CHARS for char in given_part):
+        return True
+    return _is_common_word(candidate, min_freq=1)
 
 
 def _dominant_follower(corpus: str, candidate: str) -> bool:

@@ -948,6 +948,8 @@ class TranslateWorker(PausableWorker):
             build_from_project,
             confirmed_glossary,
             read_names,
+            redetect_project,
+            stored_detector_version,
             write_names,
         )
         from noveltrans.translators.names import apply_glossary
@@ -1002,12 +1004,28 @@ class TranslateWorker(PausableWorker):
             # silently lose the substitution they have today.
             glossary: dict[str, str] = {}
             if self.target_lang == "vi":
+                from noveltrans.translators.names import DETECTOR_VERSION
+
                 entries = read_names(project.path)
                 if not entries:
                     self.progress.emit(0, total, "Đang dò tên nhân vật…")
                     entries = build_from_project(project)
                     if entries:
-                        write_names(project.path, entries, chapters_scanned=total)
+                        write_names(
+                            project.path, entries, chapters_scanned=total,
+                            detector_version=DETECTOR_VERSION,
+                        )
+                elif stored_detector_version(project.path) < DETECTOR_VERSION:
+                    # Feature 118: a list detected by an older detector can hold entries the
+                    # current one rejects (于一 from 集…于一身, substituted as "Vu Nhất"), and
+                    # nothing else would ever re-detect it. Once per novel; the merge keeps
+                    # every edited and hand-added entry, and switches the withdrawn auto ones off.
+                    self.progress.emit(0, total, "Đang dò lại tên nhân vật…")
+                    entries = redetect_project(project, entries)
+                    write_names(
+                        project.path, entries, chapters_scanned=total,
+                        detector_version=DETECTOR_VERSION,
+                    )
                 glossary = applied_glossary(entries)
                 self._known_names = sorted(set(glossary.values()))
                 # The address table (feature 113) is Vietnamese-only too: its terms are
