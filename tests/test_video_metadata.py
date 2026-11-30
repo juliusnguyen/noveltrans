@@ -18,13 +18,13 @@ from noveltrans.tts.video import (
 
 class TestBuildUploadTitle:
     def test_with_part_number(self):
-        assert build_upload_title("Người hầu", 3) == "Người hầu - Phần 3"
+        assert build_upload_title("Người hầu", 3) == "Phần 3 - Người hầu"
 
     def test_whole_novel_has_no_part_suffix(self):
         assert build_upload_title("Người hầu", None) == "Người hầu"
 
     def test_strips_surrounding_whitespace(self):
-        assert build_upload_title("  X  ", 1) == "X - Phần 1"
+        assert build_upload_title("  X  ", 1) == "Phần 1 - X"
 
     def test_part_first_order(self):
         assert build_upload_title("Đại Càn", 1, "part_first") == "Phần 1 - Đại Càn"
@@ -33,7 +33,7 @@ class TestBuildUploadTitle:
         assert build_upload_title("Đại Càn", None, "part_first") == "Đại Càn"
 
     def test_unknown_order_reads_as_the_default(self):
-        assert build_upload_title("X", 2, "sideways") == "X - Phần 2"
+        assert build_upload_title("X", 2, "sideways") == "Phần 2 - X"
 
 
 def _segs():

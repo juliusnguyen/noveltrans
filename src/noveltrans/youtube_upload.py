@@ -139,6 +139,48 @@ _VIETNAMESE_TEXTS = ("Tiếng Việt", "Vietnamese")
 _NEXT_SEL = "#next-button"
 _NEXT_TEXTS = ("Tiếp", "Tiếp theo", "Next")
 
+# step 2/3 — monetization + ad suitability (feature 117)
+# Only YPP channels get these panes. The pane is told apart by `workflow-step` first; the
+# heading text is the fallback when the enum is empty or one we have not seen. The
+# monetization controls are probed (below); the ad-suitability pane is still UNVERIFIED
+# (see changes/117-YOUTUBE-MONETIZATION).
+_STEP_VISIBILITY_RE = re.compile(r"VISIBILITY|REVIEW", re.IGNORECASE)
+_STEP_MONETIZATION_RE = re.compile(r"MONETI", re.IGNORECASE)
+_STEP_AD_SUITABILITY_RE = re.compile(r"RATING|SUITAB|QUESTIONNAIRE|SELF_CERT", re.IGNORECASE)
+_MONETIZATION_HEADING_TEXTS = ("Kiếm tiền", "Monetization", "Monetisation")
+_AD_SUITABILITY_HEADING_TEXTS = ("Mức độ phù hợp với quảng cáo", "Ad suitability")
+# Probed live 2026-11-30 (video edit page, same component as the upload wizard):
+#   ytcp-video-metadata-monetization > ytcp-form-input-container#m10n-container
+#     > div#outer > div#child-input > ytcp-video-monetization  (reads "Off"/"On")
+# Clicking it opens ytcp-video-monetization-edit-dialog with tp-yt-paper-radio-button
+# #radio-on[name=ON] / #radio-off[name=OFF] and ytcp-button#save-button "Done" (disabled
+# until the choice changes) / #cancel-button. `#child-input` is the PARENT of
+# ytcp-video-monetization — the first guess had it the other way round and matched nothing.
+_MONETIZATION_TRIGGER_SEL = (
+    "ytcp-video-metadata-monetization #child-input, #m10n-container #child-input, "
+    "ytcp-video-monetization"
+)
+_MONETIZATION_ON_SEL = (
+    "ytcp-video-monetization-edit-dialog #radio-on, tp-yt-paper-radio-button#radio-on, "
+    "tp-yt-paper-radio-button[name='ON']"
+)
+# Exact-match only (`:text-is`): "Bật" and "On" are substrings of far too many labels.
+_MONETIZATION_ON_TEXTS = ("Bật", "On")
+_MONETIZATION_DONE_SEL = "ytcp-video-monetization-edit-dialog #save-button, #save-button"
+_MONETIZATION_DONE_TEXTS = ("Xong", "Done")
+# Read-back of the trigger's label once the popup has closed.
+_MONETIZATION_ON_RE = re.compile(r"^\s*(bật|on)\b", re.IGNORECASE)
+_AD_NONE_OF_ABOVE_TEXTS = (
+    "Không có nội dung nào ở trên", "Không có mục nào ở trên", "None of the above",
+)
+_AD_SUBMIT_SEL = "#submit-questionnaire-button, ytcp-button#submit-questionnaire-button"
+_AD_SUBMIT_TEXTS = ("Gửi điểm xếp hạng", "Gửi xếp hạng", "Submit rating")
+_WIZARD_MAX_STEPS = 6
+_PANE_MONETIZATION = "monetization"
+_PANE_AD_SUITABILITY = "ad_suitability"
+_PANE_VISIBILITY = "visibility"
+_PANE_OTHER = "other"
+
 # step 4 — visibility
 _VISIBILITY_RADIOS = {
     "public": "tp-yt-paper-radio-button[name='PUBLIC']",
@@ -506,6 +548,8 @@ class UploadRequest:
     # Posted as a comment and pinned after publish, only for COMMENT_VISIBILITIES.
     # "" means off (feature 111).
     comment: str = ""
+    # Turn monetization On in the wizard (feature 117). False leaves Studio's default.
+    monetize: bool = False
 
     def __post_init__(self) -> None:
         """Clamp the description to YouTube's 5000 characters — the single choke point.
@@ -558,6 +602,8 @@ class UploadResult:
     # Why the comment or pin did not happen, "" when it did or none was asked for.
     # Never fails the publish: the video is already live by then.
     comment_note: str = ""
+    # Why monetization was not turned on, "" when it was or was not asked for (117).
+    monetization_note: str = ""
 
 
 @dataclass
@@ -1674,16 +1720,154 @@ def _set_details(page, request: UploadRequest, *, on_progress, created_playlists
     _set_language(page)
 
 
-def _advance_to_visibility(page) -> None:
-    """Click through the Monetisation / Ad-suitability / Checks steps to step 4.
+def _wizard_pane(page) -> str:
+    """Which wizard pane is showing: monetization, ad suitability, visibility or other.
 
-    Studio shows a different number of these depending on the channel (monetised or
-    not), so we click Next until it stops being offered rather than a fixed 3 times.
+    Studio's `workflow-step` enum decides when it is recognisable; the pane heading is
+    only consulted when the enum is empty or unknown, since the headings also appear in
+    the dialog's step bar on every pane.
     """
-    for _ in range(5):
-        if not _click_any(page, _NEXT_SEL, _NEXT_TEXTS, timeout_ms=10_000):
-            return
+    step = _dialog_step(page)
+    if _STEP_VISIBILITY_RE.search(step):
+        return _PANE_VISIBILITY
+    if _STEP_AD_SUITABILITY_RE.search(step):
+        return _PANE_AD_SUITABILITY
+    if _STEP_MONETIZATION_RE.search(step):
+        return _PANE_MONETIZATION
+    if step and step in ("DETAILS", "CHECKS", _STEP_SELECT_FILES):
+        return _PANE_OTHER
+    if _text_is_visible(page, _AD_SUITABILITY_HEADING_TEXTS, timeout_ms=1_000):
+        return _PANE_AD_SUITABILITY
+    if _text_is_visible(page, _MONETIZATION_HEADING_TEXTS, timeout_ms=1_000):
+        return _PANE_MONETIZATION
+    return _PANE_OTHER
+
+
+def _click_exact_text(page, texts, *, timeout_ms: int = _STEP_WAIT_MS) -> bool:
+    """`_click_text_anywhere`, but only an element whose whole text is one of `texts`.
+
+    For short labels like "Bật"/"On", where a substring match would click "Bật thông báo"
+    or a help link instead.
+    """
+    for text in texts:
+        locator = page.locator(f':text-is("{text}")').last
+        try:
+            if locator.is_visible(timeout=max(1_000, timeout_ms // max(1, len(texts)))):
+                locator.click()
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def _set_monetization(page, *, on_progress) -> str:
+    """Choose "Bật"/On on the Monetization pane. Returns a warning, "" on success.
+
+    Never raises: the video uploads either way, and the user can switch it on in Studio.
+    """
+    _report(on_progress, "Bật kiếm tiền…")
+    manual = " — video vẫn được tải lên, hãy bật thủ công trên YouTube Studio."
+    try:
+        if not _click_any(page, _MONETIZATION_TRIGGER_SEL, timeout_ms=10_000):
+            return "Không bật được kiếm tiền (không thấy mục Kiếm tiền)" + manual
         page.wait_for_timeout(_SETTLE_MS)
+        if not (
+            _click_any(page, _MONETIZATION_ON_SEL, timeout_ms=5_000)
+            or _click_exact_text(page, _MONETIZATION_ON_TEXTS, timeout_ms=5_000)
+        ):
+            return "Không bật được kiếm tiền (không thấy nút Bật)" + manual
+        page.wait_for_timeout(_SETTLE_MS)
+        _click_any(page, _MONETIZATION_DONE_SEL, _MONETIZATION_DONE_TEXTS, timeout_ms=5_000)
+        page.wait_for_timeout(_SETTLE_MS)
+        trigger = _first_present(page, _MONETIZATION_TRIGGER_SEL, timeout_ms=3_000)
+        label = trigger.inner_text(timeout=3_000) if trigger is not None else ""
+        if not _MONETIZATION_ON_RE.search(label or ""):
+            return "Không bật được kiếm tiền (Studio vẫn hiện Tắt)" + manual
+    except Exception as exc:  # warn-only step: any Studio hiccup becomes a note
+        return f"Không bật được kiếm tiền ({exc.__class__.__name__})" + manual
+    return ""
+
+
+def _submit_ad_suitability(page, *, on_progress) -> str:
+    """Tick "None of the above" and submit the rating. Returns a warning, "" on success."""
+    _report(on_progress, "Khai báo mức độ phù hợp với quảng cáo…")
+    manual = " — hãy khai báo thủ công trên YouTube Studio."
+    try:
+        if not _click_exact_text(page, _AD_NONE_OF_ABOVE_TEXTS, timeout_ms=10_000):
+            return "Không chọn được “Không có nội dung nào ở trên”" + manual
+        page.wait_for_timeout(_SETTLE_MS)
+        if not _click_any(page, _AD_SUBMIT_SEL, _AD_SUBMIT_TEXTS, timeout_ms=10_000):
+            return "Không gửi được mức độ phù hợp với quảng cáo" + manual
+        page.wait_for_timeout(_SETTLE_MS * 2)
+    except Exception as exc:
+        return f"Không gửi được mức độ phù hợp với quảng cáo ({exc.__class__.__name__})" + manual
+    return ""
+
+
+def _advance_to_visibility(
+    page, request: UploadRequest | None = None, *, on_progress=None, video_id: str = ""
+) -> tuple[str, str, str]:
+    """Click through the Monetisation / Ad-suitability / Checks panes to Visibility.
+
+    Studio shows a different number of panes depending on the channel (monetised or not),
+    so this walks pane by pane until Visibility rather than clicking a fixed number of
+    times. With `request.monetize`, the Monetization pane is set to On and the
+    ad-suitability questionnaire is answered on the way (feature 117), warn-only.
+
+    Returns `(note, monetization, ad_rating)`: the warning to show ("" if none),
+    "on"/"off"/"unavailable"/"failed", and "submitted"/"failed"/"" for the rating.
+    Raises only when a Next click lands but the pane does not change, a wizard stuck
+    mid-way that the visibility step would otherwise fail on less clearly.
+    """
+    monetize = bool(request is not None and request.monetize)
+    notes: list[str] = []
+    monetization = "off"
+    ad_rating = ""
+    saw_monetization = False
+    stuck = 0
+    seen: list[str] = []  # workflow-step values passed, quoted when monetization is missed
+    for _ in range(_WIZARD_MAX_STEPS):
+        pane = _wizard_pane(page) if monetize else _PANE_OTHER
+        if monetize:
+            step_now = _dialog_step(page) or "?"
+            if not seen or seen[-1] != step_now:
+                seen.append(step_now)
+        if pane == _PANE_VISIBILITY:
+            break
+        if pane == _PANE_MONETIZATION and not saw_monetization:
+            saw_monetization = True
+            note = _set_monetization(page, on_progress=on_progress)
+            monetization = "failed" if note else "on"
+            if note:
+                notes.append(note)
+                _report(on_progress, f"Chẩn đoán kiếm tiền — nút trên trang: {_page_actions(page)}")
+        elif pane == _PANE_AD_SUITABILITY and not ad_rating:
+            note = _submit_ad_suitability(page, on_progress=on_progress)
+            ad_rating = "failed" if note else "submitted"
+            if note:
+                notes.append(note)
+                _report(on_progress, f"Chẩn đoán quảng cáo — nút trên trang: {_page_actions(page)}")
+        before = _dialog_step(page)
+        if not _click_any(page, _NEXT_SEL, _NEXT_TEXTS, timeout_ms=10_000):
+            break
+        page.wait_for_timeout(_SETTLE_MS)
+        after = _dialog_step(page)
+        # One unchanged pane can be Studio re-rendering slowly; twice in a row is stuck.
+        stuck = stuck + 1 if before and after == before else 0
+        if stuck >= 2 and not _STEP_VISIBILITY_RE.search(after):
+            raise YouTubeUploadError(
+                f"Không qua được bước “{before}” của hộp thoại tải lên YouTube Studio.",
+                video_id=video_id,
+            )
+        if _STEP_VISIBILITY_RE.search(after):
+            break
+    if monetize and not saw_monetization:
+        monetization = "unavailable"
+        notes.append(
+            "Kênh chưa bật kiếm tiền (không có bước Kiếm tiền) — bỏ qua. "
+            f"Các bước đã qua: {', '.join(seen) or '?'}."
+        )
+    return " ".join(notes), monetization, ad_rating
 
 
 def _set_visibility(page, request: UploadRequest, *, on_progress) -> None:
@@ -3619,7 +3803,11 @@ def upload_one(
 
     # Visibility lives on the last step, and so does the publish button we use as the
     # "transfer finished" signal — so advance first, then wait.
-    _advance_to_visibility(page)
+    monetization_note, monetization, ad_rating = _advance_to_visibility(
+        page, request, on_progress=on_progress, video_id=video_id
+    )
+    if monetization_note:
+        _report(on_progress, f"⚠ {monetization_note}")
     _set_visibility(page, request, on_progress=on_progress)
     _check_cancel(should_cancel, video_id=video_id)
 
@@ -3641,6 +3829,8 @@ def upload_one(
         visibility=request.visibility,
         publish_at=request.publish_at.isoformat() if request.publish_at else "",
         public_at=request.public_at.isoformat() if request.public_at else "",
+        monetization=monetization,
+        ad_rating=ad_rating,
     )
 
     _report(on_progress, "Xuất bản…")
@@ -3678,6 +3868,7 @@ def upload_one(
         publish_at=request.publish_at,
         public_at=request.public_at,
         comment_note=comment_note,
+        monetization_note=monetization_note,
     )
 
 

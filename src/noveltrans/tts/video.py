@@ -824,7 +824,7 @@ def plan_locked_video_windows(
 # rename resync (`rename.resync_title_sidecars`) has to recognise a generated title to
 # rewrite it, and two known shapes stay recognisable where a template would not.
 TITLE_ORDERS = ("name_first", "part_first")
-DEFAULT_TITLE_ORDER = "name_first"
+DEFAULT_TITLE_ORDER = "part_first"  # "Phần N - {tên}" (117)
 
 
 def build_upload_title(
@@ -839,6 +839,8 @@ def build_upload_title(
     vn_title = (vn_title or "").strip()
     if part_num is None:
         return vn_title
+    if order not in TITLE_ORDERS:
+        order = DEFAULT_TITLE_ORDER
     if order == "part_first":
         return f"Phần {part_num} - {vn_title}"
     return f"{vn_title} - Phần {part_num}"

@@ -1454,6 +1454,16 @@ class NovelProject:
             json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
         )
 
+    def save_upload_monetize(self, enabled: bool) -> None:
+        """Persist this novel's "turn monetization on" choice into meta.json (feature 117)."""
+        self.meta.upload_monetize = bool(enabled)
+        meta_path = self.path / META_FILE
+        data = json.loads(meta_path.read_text(encoding="utf-8"))
+        data.update(upload_monetize=bool(enabled))
+        meta_path.write_text(
+            json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+
     def save_upload_visibility(self, key: str) -> None:
         """Persist this novel's chosen YouTube visibility ("private"/"unlisted"/"public"/
         "schedule") into meta.json — same per-novel reasoning as `save_video_image_path`,

@@ -464,6 +464,8 @@ class TestRenameNovel:
     ):
         """The flag-6 fix, reached through the button a user actually presses."""
         tab = self._tab(qapp, library_dir)
+        # Pin the order the sidecar below is written in; the app default is part_first.
+        tab.project.save_video_settings({"video_title_order": "name_first"})
         stem = f"{tab.project.meta.slug_name()}-0001-0005"
         part = tab.project.video_dir / stem
         part.mkdir(parents=True)
