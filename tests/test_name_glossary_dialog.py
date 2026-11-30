@@ -234,3 +234,96 @@ class TestDetectorVersion:
         dialog._on_scanned([NameEntry(source=NAME, reading=AUTO, auto=AUTO, count=800)])
         dialog._save()
         assert stored_detector_version(project.path) == DETECTOR_VERSION
+
+
+class TestLatinMode:
+    """Feature 120 — the "Tên phương Tây giữ dạng Latin" option and its AI proposal."""
+
+    AVERY = NameEntry(source="艾芙瑞", reading="Ngải Phù Thụy", auto="Ngải Phù Thụy",
+                      count=162, latin="Avery")
+
+    def _latin_dialog(self, qapp, project, monkeypatch, entries, latin_mode=False):
+        monkeypatch.setattr(NameGlossaryDialog, "_rescan", lambda self: None)
+        write_names(project.path, entries, latin_mode=latin_mode)
+        return NameGlossaryDialog(project, engine="claude_cli", config=_FakeConfig())
+
+    def test_toggling_re_derives_unedited_readings(self, qapp, project, monkeypatch):
+        dialog = self._latin_dialog(qapp, project, monkeypatch, [self.AVERY])
+        dialog.latin_check.setChecked(True)
+        assert dialog.table.item(0, _COL_READING).text() == "Avery"
+        dialog.latin_check.setChecked(False)
+        assert dialog.table.item(0, _COL_READING).text() == "Ngải Phù Thụy"
+
+    def test_saving_an_unedited_latin_row_does_not_mark_it_edited(
+        self, qapp, project, monkeypatch
+    ):
+        from noveltrans.name_glossary import stored_latin_mode
+
+        dialog = self._latin_dialog(qapp, project, monkeypatch, [self.AVERY])
+        dialog.latin_check.setChecked(True)
+        monkeypatch.setattr(QMessageBox, "question",
+                            lambda *a, **k: QMessageBox.StandardButton.Cancel)
+        dialog._save()
+
+        stored = read_names(project.path)[0]
+        assert stored.reading == "Avery"
+        assert stored.edited is False
+        assert stored_latin_mode(project.path) is True
+
+    def test_the_ai_reply_fills_the_latin_spelling(self, qapp, project, monkeypatch):
+        entry = NameEntry(source="艾芙瑞", reading="Ngải Phù Thụy", auto="Ngải Phù Thụy",
+                          count=162)
+        dialog = self._latin_dialog(qapp, project, monkeypatch, [entry])
+        dialog.latin_check.setChecked(True)
+        prompts = []
+        monkeypatch.setattr(
+            "noveltrans.gui.name_glossary_dialog.CompletionWorker.start",
+            lambda worker: prompts.append(worker.prompt),
+        )
+        dialog._ask_latin()
+        assert prompts and "艾芙瑞" in prompts[0]
+
+        dialog._on_latin_reply("艾芙瑞 | Avery")
+        assert dialog.table.item(0, _COL_READING).text() == "Avery"
+
+    def test_the_rename_offers_to_fix_old_translations(self, qapp, project, monkeypatch):
+        project.save_content(0, "艾芙瑞走進院子。")
+        project.save_translation(0, "第1章", "Ngải Phù Thụy bước vào sân.", "vi")
+        dialog = self._latin_dialog(qapp, project, monkeypatch, [self.AVERY])
+        dialog.latin_check.setChecked(True)
+        asked = []
+        monkeypatch.setattr(
+            QMessageBox, "question",
+            lambda *a, **k: asked.append(a[2]) or QMessageBox.StandardButton.Yes,
+        )
+        dialog._save()
+
+        assert asked and "Ngải Phù Thụy" in asked[0] and "Avery" in asked[0]
+        assert "Avery bước vào sân." in project.chapter(0).translated
+
+    def test_a_western_novel_gets_the_hint(self, qapp, project, monkeypatch):
+        """Only shown when the user has turned the (default) option off."""
+        dialog = self._latin_dialog(qapp, project, monkeypatch, [self.AVERY])
+        assert "phương Tây" in dialog.header.text()
+
+    def test_latin_mode_is_the_default(self, qapp, project, monkeypatch):
+        monkeypatch.setattr(NameGlossaryDialog, "_rescan", lambda self: None)
+        dialog = NameGlossaryDialog(project)
+        assert dialog.latin_check.isChecked()
+
+    def test_opening_in_latin_mode_shows_the_latin_proposal(self, qapp, project, monkeypatch):
+        """A file whose unedited row still reads Hán-Việt must not be saved as a hand edit."""
+        dialog = self._latin_dialog(qapp, project, monkeypatch, [self.AVERY], latin_mode=True)
+        assert dialog.table.item(0, _COL_READING).text() == "Avery"
+        assert dialog._rows()[0].edited is False
+
+
+class _FakeConfig:
+    claude_api_key = ""
+    lmstudio_url = ""
+
+    def model_for_engine(self, engine):
+        return ""
+
+    def cli_command_for(self, engine):
+        return "claude"

@@ -67,6 +67,7 @@ class NameEntry:
     enabled: bool = True  # off = a false positive, kept so a re-detect cannot revive it
     count: int = 0  # occurrences as of the last detection
     origin: str = ORIGIN_AUTO  # "manual" entries survive a detection that misses them
+    latin: str = ""  # feature 120: proposed Latin spelling of a transliterated name (Avery)
 
     def as_dict(self) -> dict:
         return {
@@ -77,6 +78,7 @@ class NameEntry:
             "enabled": self.enabled,
             "count": self.count,
             "origin": self.origin,
+            "latin": self.latin,
         }
 
 
@@ -127,9 +129,47 @@ def read_names(project_path: Path) -> list[NameEntry]:
                 enabled=bool(row.get("enabled", True)),
                 count=count,
                 origin=ORIGIN_MANUAL if row.get("origin") == ORIGIN_MANUAL else ORIGIN_AUTO,
+                latin=str(row.get("latin") or "").strip(),
             )
         )
     return entries
+
+
+def _read_header(project_path: Path) -> dict:
+    try:
+        data = json.loads(names_path(project_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def stored_latin_mode(project_path: Path) -> bool:
+    """Feature 120: whether this novel writes transliterated Western names in Latin.
+
+    ON unless the user turned it off. It only ever changes names that look like
+    transliterations (艾芙瑞), which measured as none at all in the Chinese-setting novels, so
+    the default costs those novels nothing.
+    """
+    return bool(_read_header(project_path).get("latin_foreign", True))
+
+
+def stored_content_chapters(project_path: Path) -> int | None:
+    """How many chapters had text at the last detection; None when never recorded.
+
+    The translate run re-detects when more chapters have text than this, so a character who
+    first appears in a newly downloaded batch still joins the list (feature 120).
+    """
+    value = _read_header(project_path).get("content_chapters")
+    try:
+        return None if value is None else int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def stored_latin_asked(project_path: Path) -> list[str]:
+    """Names the translate run already asked the AI to spell in Latin — not asked again."""
+    value = _read_header(project_path).get("latin_asked")
+    return [str(v) for v in value] if isinstance(value, list) else []
 
 
 def stored_detector_version(project_path: Path) -> int:
@@ -139,13 +179,7 @@ def stored_detector_version(project_path: Path) -> int:
     is what makes the translate run re-detect it once with the improved detector.
     """
     try:
-        data = json.loads(names_path(project_path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return 0
-    if not isinstance(data, dict):
-        return 0
-    try:
-        return int(data.get("detector") or 0)
+        return int(_read_header(project_path).get("detector") or 0)
     except (TypeError, ValueError):
         return 0
 
@@ -156,6 +190,9 @@ def write_names(
     *,
     chapters_scanned: int = 0,
     detector_version: int | None = None,
+    latin_mode: bool | None = None,
+    content_chapters: int | None = None,
+    latin_asked: list[str] | None = None,
 ) -> None:
     """Overwrite the name list (atomic temp-file + replace).
 
@@ -165,11 +202,20 @@ def write_names(
     """
     if detector_version is None:
         detector_version = stored_detector_version(project_path)
+    if latin_mode is None:
+        latin_mode = stored_latin_mode(project_path)
+    if content_chapters is None:
+        content_chapters = stored_content_chapters(project_path)
+    if latin_asked is None:
+        latin_asked = stored_latin_asked(project_path)
     path = names_path(project_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     body = {
         "version": _VERSION,
         "detector": detector_version,
+        "latin_foreign": bool(latin_mode),
+        "content_chapters": content_chapters,
+        "latin_asked": sorted(set(latin_asked)),
         "detected_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "chapters_scanned": chapters_scanned,
         "names": [e.as_dict() for e in entries],
@@ -179,8 +225,63 @@ def write_names(
     tmp.replace(path)
 
 
+def machine_reading(entry: NameEntry, latin_mode: bool) -> str:
+    """What the machine proposes for this entry — the one definition, used by merge and dialog.
+
+    In Latin mode a transliterated name with a Latin spelling proposes that (Avery); every
+    other name proposes its Hán-Việt reading, exactly as without the mode.
+    """
+    from noveltrans.translators.foreign_names import looks_transliterated
+
+    if latin_mode and entry.latin and looks_transliterated(entry.source):
+        return entry.latin
+    return entry.auto
+
+
+def rederive(entries: list[NameEntry], latin_mode: bool) -> list[NameEntry]:
+    """Re-point every UNEDITED entry at the machine's proposal for `latin_mode`.
+
+    Used when the Latin option is toggled and when Latin spellings arrive. An edited entry is
+    the user's decision and is never touched.
+    """
+    return [
+        e if e.edited else replace(e, reading=machine_reading(e, latin_mode) or e.reading)
+        for e in entries
+    ]
+
+
+def latin_candidates(entries: list[NameEntry], skip: set[str] | frozenset = frozenset()) -> list[NameEntry]:
+    """Entries that still need a Latin spelling, most frequent first.
+
+    Enabled, not edited by hand, a transliteration, no Latin yet, and not in `skip`.
+    """
+    from noveltrans.translators.foreign_names import looks_transliterated
+
+    return sorted(
+        (
+            e for e in entries
+            if e.enabled and not e.edited and not e.latin and e.source not in skip
+            and looks_transliterated(e.source)
+        ),
+        key=lambda e: -e.count,
+    )
+
+
+def set_latin(
+    entries: list[NameEntry], proposals: dict[str, str], latin_mode: bool
+) -> list[NameEntry]:
+    """Store proposed Latin spellings and re-derive the unedited readings."""
+    filled = [
+        replace(e, latin=proposals[e.source]) if e.source in proposals else e for e in entries
+    ]
+    return rederive(filled, latin_mode)
+
+
 def merge_detected(
-    stored: list[NameEntry], detected: list[tuple[str, str, int]]
+    stored: list[NameEntry],
+    detected: list[tuple[str, str, int]],
+    *,
+    latin_mode: bool = False,
 ) -> list[NameEntry]:
     """Fold a fresh detection into the stored list, keeping every user decision.
 
@@ -215,7 +316,11 @@ def merge_detected(
             )
             continue
         auto, count = hit
-        reading = entry.reading if entry.edited else (auto or entry.reading)
+        reading = (
+            entry.reading
+            if entry.edited
+            else (machine_reading(replace(entry, auto=auto), latin_mode) or entry.reading)
+        )
         merged.append(replace(entry, reading=reading, auto=auto, count=count))
 
     for source, reading, count in detected:
@@ -279,7 +384,7 @@ def confirmed_glossary(entries: list[NameEntry]) -> dict[str, str]:
     }
 
 
-def build_from_project(project) -> list[NameEntry]:
+def build_from_project(project, *, latin_mode: bool = False) -> list[NameEntry]:
     """Detect names across the whole novel and wrap them as fresh entries.
 
     Uses the same corpus join the translate run has always used — titles and bodies of every
@@ -287,14 +392,19 @@ def build_from_project(project) -> list[NameEntry]:
     """
     from noveltrans.translators.names import detect_names
 
-    return merge_detected([], detect_names(_project_corpus(project)))
+    return merge_detected([], detect_names(_project_corpus(project), foreign=latin_mode))
 
 
-def redetect_project(project, stored: list[NameEntry]) -> list[NameEntry]:
+def redetect_project(
+    project, stored: list[NameEntry], *, latin_mode: bool = False
+) -> list[NameEntry]:
     """Re-run detection over the whole novel and fold it into `stored` (see `merge_detected`)."""
     from noveltrans.translators.names import detect_names
 
-    return merge_detected(stored, detect_names(_project_corpus(project)))
+    return merge_detected(
+        stored, detect_names(_project_corpus(project), foreign=latin_mode),
+        latin_mode=latin_mode,
+    )
 
 
 def _project_corpus(project) -> str:

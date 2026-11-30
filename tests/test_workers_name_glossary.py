@@ -152,7 +152,7 @@ class TestFirstRun:
         opens it must still get consistent names."""
         monkeypatch.setattr(
             "noveltrans.name_glossary.build_from_project",
-            lambda project: [NameEntry(source=NAME, reading=READING, auto=READING)],
+            lambda project, **_kw: [NameEntry(source=NAME, reading=READING, auto=READING)],
         )
         path = _zh_project(library_dir, [f"{NAME}走進院子。"])
         assert not names_path(path).exists()
@@ -198,7 +198,7 @@ class TestOldDetectorListIsRedetected:
     def test_a_withdrawn_auto_entry_is_switched_off(self, qapp, library_dir, seen, monkeypatch):
         calls = {"n": 0}
 
-        def fake_detect(corpus, min_count=5):
+        def fake_detect(corpus, min_count=5, **_kw):
             calls["n"] += 1
             return [(NAME, READING, 40)]
 
@@ -227,7 +227,7 @@ class TestOldDetectorListIsRedetected:
         萬死 (from 臣萬死) stops being substituted as "Vạn Tử"."""
         monkeypatch.setattr(
             "noveltrans.translators.names.detect_names",
-            lambda corpus, min_count=5: [(NAME, READING, 40)],
+            lambda corpus, min_count=5, **_kw: [(NAME, READING, 40)],
         )
         path = _zh_project(library_dir, ["「臣萬死！」他跪下。"])
         write_names(path, [NameEntry(source="萬死", reading="Vạn Tử", auto="Vạn Tử", count=66)],
@@ -239,3 +239,132 @@ class TestOldDetectorListIsRedetected:
         assert by_source["萬死"].enabled is False
         assert "Vạn Tử" not in seen.text
         assert stored_detector_version(path) == DETECTOR_VERSION
+
+
+class TestLatinNames:
+    def test_a_latin_reading_reaches_the_engine(self, qapp, library_dir, seen):
+        """Feature 120: with the option on, 艾芙瑞 is sent as Avery, not Ngải Phù Thụy."""
+        path = _zh_project(library_dir, ["艾芙瑞走進院子。"])
+        write_names(
+            path,
+            [NameEntry(source="艾芙瑞", reading="Avery", auto="Ngải Phù Thụy", latin="Avery")],
+            detector_version=DETECTOR_VERSION, latin_mode=True,
+        )
+
+        _run(path, engine="cli")
+
+        assert "Avery走進院子" in seen.text
+        assert "Ngải Phù Thụy" not in seen.text
+
+
+class _CompletingTranslator(_RecordingTranslator):
+    """An LLM-like engine: answers the Latin-name prompt and records the context it gets."""
+
+    supports_completion = True
+
+    def __init__(self, seen, reply="艾芙瑞 | Avery"):
+        super().__init__(seen)
+        self.reply = reply
+        self.prompts: list[str] = []
+        self.contexts: list[str] = []
+
+    def complete(self, prompt):
+        self.prompts.append(prompt)
+        return self.reply
+
+    def translate_chapter(self, title, content, source="zh", target="vi", **kw):
+        self.contexts.append(kw.get("context", ""))
+        return super().translate_chapter(title, content, source, target)
+
+
+@pytest.fixture
+def engine(monkeypatch):
+    captured = _Seen()
+    fake = _CompletingTranslator(captured)
+    fake.seen = captured
+    monkeypatch.setattr("noveltrans.translators.get_translator", lambda *a, **k: fake)
+    return fake
+
+
+def _avery_list(path, **kw):
+    write_names(
+        path,
+        [NameEntry(source="艾芙瑞", reading="Ngải Phù Thụy", auto="Ngải Phù Thụy", count=40)],
+        detector_version=DETECTOR_VERSION, **kw,
+    )
+
+
+class TestAutomaticLatin:
+    """Feature 120: a plain translate run spells transliterated names in Latin on its own."""
+
+    def test_the_run_asks_for_the_latin_spelling_and_uses_it(self, qapp, library_dir, engine):
+        path = _zh_project(library_dir, ["艾芙瑞走進院子。"])
+        _avery_list(path)
+
+        _run(path, engine="cli")
+
+        assert len(engine.prompts) == 1 and "艾芙瑞" in engine.prompts[0]
+        assert "Avery走進院子" in engine.seen.text
+        stored = read_names(path)[0]
+        assert stored.latin == "Avery" and stored.reading == "Avery" and not stored.edited
+
+    def test_a_name_is_asked_about_only_once(self, qapp, library_dir, engine):
+        engine.reply = "I am not sure."
+        path = _zh_project(library_dir, ["艾芙瑞走進院子。"])
+        _avery_list(path)
+
+        _run(path, engine="cli")
+        _run(path, engine="cli")
+
+        assert len(engine.prompts) == 1, "asked again about a name the AI declined"
+
+    def test_turning_the_option_off_stops_it(self, qapp, library_dir, engine):
+        path = _zh_project(library_dir, ["艾芙瑞走進院子。"])
+        _avery_list(path, latin_mode=False)
+
+        _run(path, engine="cli")
+
+        assert engine.prompts == []
+        assert "Ngải Phù Thụy走進院子" in engine.seen.text
+
+    def test_a_western_novel_tells_the_engine_about_new_names(self, qapp, library_dir, engine):
+        path = _zh_project(library_dir, ["艾芙瑞走進院子。"])
+        _avery_list(path)
+
+        _run(path, engine="cli")
+
+        assert any("Western setting" in c for c in engine.contexts)
+
+    def test_a_chinese_novel_gets_no_note(self, qapp, library_dir, engine):
+        path = _zh_project(library_dir, [f"{NAME}走進院子。"])
+        write_names(path, [NameEntry(source=NAME, reading=READING, count=40)],
+                    detector_version=DETECTOR_VERSION)
+
+        _run(path, engine="cli")
+
+        assert engine.prompts == []
+        assert not any("Western setting" in c for c in engine.contexts)
+
+
+class TestNewChaptersAreRedetected:
+    def test_more_downloaded_chapters_trigger_a_redetect(self, qapp, library_dir, seen, monkeypatch):
+        calls = {"n": 0}
+
+        def fake_redetect(project, stored, **_kw):
+            calls["n"] += 1
+            return stored
+
+        monkeypatch.setattr("noveltrans.name_glossary.redetect_project", fake_redetect)
+        path = _zh_project(library_dir, [f"{NAME}走進院子。", "風吹過。"])
+        write_names(path, [NameEntry(source=NAME, reading=READING)],
+                    detector_version=DETECTOR_VERSION, content_chapters=1)
+
+        _run(path, engine="cli")
+        assert calls["n"] == 1
+        assert names_path(path).exists()
+        from noveltrans.name_glossary import stored_content_chapters
+
+        assert stored_content_chapters(path) == 2
+
+        _run(path, engine="cli")
+        assert calls["n"] == 1, "re-detected although no chapter was added"
