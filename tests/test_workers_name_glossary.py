@@ -368,3 +368,61 @@ class TestNewChaptersAreRedetected:
 
         _run(path, engine="cli")
         assert calls["n"] == 1, "re-detected although no chapter was added"
+
+
+class TestTermsInTheRun:
+    """Feature 121 — places/sects join the list and get one AI correction pass."""
+
+    def _sect_list(self, path, **kw):
+        write_names(
+            path,
+            [
+                NameEntry(source=NAME, reading=READING, count=40),
+                NameEntry(source="無相神宗", reading="Vô Tương Thần Tông",
+                          auto="Vô Tương Thần Tông", count=59, kind="org"),
+            ],
+            detector_version=DETECTOR_VERSION, **kw,
+        )
+
+    def test_the_ai_corrects_a_term_once(self, qapp, library_dir, engine):
+        engine.reply = "無相神宗 | Vô Tướng Thần Tông"
+        path = _zh_project(library_dir, [f"{NAME}走進無相神宗。"])
+        self._sect_list(path)
+
+        _run(path, engine="cli")
+        _run(path, engine="cli")
+
+        term_prompts = [p for p in engine.prompts if "無相神宗" in p]
+        assert len(term_prompts) == 1
+        assert "Vô Tướng Thần Tông" in engine.seen.text
+        stored = {e.source: e for e in read_names(path)}["無相神宗"]
+        assert stored.ai == "Vô Tướng Thần Tông" and not stored.edited
+
+    def test_an_engine_without_completion_keeps_han_viet(self, qapp, library_dir, seen):
+        path = _zh_project(library_dir, [f"{NAME}走進無相神宗。"])
+        self._sect_list(path)
+
+        _run(path, engine="google")
+
+        assert "Vô Tương Thần Tông" in seen.text
+
+    def test_terms_are_not_address_table_names(self, qapp, library_dir, engine, monkeypatch):
+        path = _zh_project(library_dir, [f"{NAME}走進無相神宗。"])
+        self._sect_list(path)
+        worker = TranslateWorker(path, engine_name="cli", target_lang="vi")
+        worker.run()
+        assert worker._known_names == [READING]
+
+    def test_an_old_list_gains_the_terms(self, qapp, library_dir, seen):
+        before = "他來到", "眾人望着", "據說", "那一夜", "傳聞中", "我們離開", "沒有人知道", "遠處"
+        body = "".join(f"{before[i % 8]}羽神宗，第{i}次。\n" for i in range(8))
+        path = _zh_project(library_dir, [body])
+        write_names(path, [NameEntry(source=NAME, reading=READING, origin="manual")],
+                    detector_version=DETECTOR_VERSION - 1)
+
+        _run(path, engine="google")
+
+        stored = {e.source: e for e in read_names(path)}
+        assert stored["羽神宗"].kind == "org"
+        assert stored["羽神宗"].reading == "Vũ Thần Tông"
+        assert "Vũ Thần Tông" in seen.text

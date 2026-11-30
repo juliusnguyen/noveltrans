@@ -98,10 +98,11 @@ _DETERMINER_CHARS = set("一二三四五六七八九十兩两幾几那這这半�
 # Rejected alternatives: accepting only 3-character names (still lets 于暖暖, 于大启, 向簡攸,
 # 向日葵 through) and requiring a punctuation preceder (連 opens clauses; 于暖暖 never follows
 # punctuation). Known survivor: 連人帶 (from 連人帶馬, 2 novels) — left to the review dialog.
-DETECTOR_VERSION = 4  # bump whenever extract_names starts rejecting what it used to accept
+DETECTOR_VERSION = 5  # bump whenever extract_names starts rejecting what it used to accept
                       # (2: feature 118, 于/向/连; 3: feature 119, 方/萬/万; 4: feature 120 —
                       # western novels gain surname-less names, and every list records how
-                      # many chapters it was detected over)
+                      # many chapters it was detected over; 5: feature 121 — Tier A
+                      # place/sect/item terms, and 帕 for 帕蘭特)
 _FUNCTION_WORD_SURNAMES = set("于向连連")
 
 # How many times more often the given part must appear WITHOUT the surname before the pair is

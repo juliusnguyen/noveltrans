@@ -56,7 +56,7 @@ from noveltrans.address_table import (
     rows_for_chapter,
     write_address,
 )
-from noveltrans.name_glossary import read_names
+from noveltrans.name_glossary import KIND_PERSON, read_names
 from noveltrans.storage import NovelProject
 
 _COL_SPEAKER = 0  # also carries the "use this row" checkbox
@@ -113,7 +113,11 @@ class AddressTableDialog(QDialog):
         self.project = project
         self._table_data: AddressTable = read_address(project.path)
         self._known_names = sorted(
-            {e.reading for e in read_names(project.path) if e.enabled and e.reading}
+            # People only (feature 121): the list also holds places and sects now.
+            {
+                e.reading for e in read_names(project.path)
+                if e.enabled and e.reading and e.kind == KIND_PERSON
+            }
         )
         self._filling = False
         self.config = config

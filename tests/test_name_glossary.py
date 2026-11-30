@@ -24,6 +24,7 @@ from noveltrans.name_glossary import (
     read_names,
     rederive,
     set_latin,
+    set_terms,
     stored_detector_version,
     stored_latin_mode,
     write_names,
@@ -298,3 +299,59 @@ class TestLatinMode:
         entry = replace(self.AVERY, reading="Avery", latin="Avery")
         assert applied_glossary([entry]) == {"艾芙瑞": "Avery"}
         assert confirmed_glossary([entry]) == {}
+
+
+class TestTerms:
+    """Feature 121 — places, sects and items in the same list."""
+
+    SECT = NameEntry(source="無相神宗", reading="Vô Tương Thần Tông", auto="Vô Tương Thần Tông",
+                     count=59, kind="org")
+
+    def test_kind_and_ai_round_trip_and_old_files_are_people(self, tmp_path):
+        write_names(tmp_path, [replace(self.SECT, ai="Vô Tướng Thần Tông")])
+        stored = read_names(tmp_path)[0]
+        assert (stored.kind, stored.ai) == ("org", "Vô Tướng Thần Tông")
+        names_path(tmp_path).write_text(
+            json.dumps({"names": [{"source": "江城", "reading": "Giang Thành"}]}),
+            encoding="utf-8",
+        )
+        assert read_names(tmp_path)[0].kind == "person"
+
+    def test_a_redetect_keeps_the_stored_kind(self):
+        relabelled = replace(self.SECT, kind="place")
+        merged = merge_detected([relabelled], [("無相神宗", "Vô Tương Thần Tông", 60)],
+                                kinds={"無相神宗": "org"})
+        assert merged[0].kind == "place"
+
+    def test_a_new_term_takes_its_detected_kind(self):
+        merged = merge_detected([], [("凝魂丹", "Ngưng Hồn Đan", 71)], kinds={"凝魂丹": "item"})
+        assert merged[0].kind == "item" and merged[0].enabled
+
+    def test_a_western_term_with_no_reading_arrives_off_and_the_ai_switches_it_on(self):
+        merged = merge_detected([], [("執政宮", "", 12)], kinds={"執政宮": "place"})
+        assert merged[0].enabled is False
+        on = set_terms(merged, {"執政宮": "Cung Chấp chính"}, set())
+        assert on[0].reading == "Cung Chấp chính" and on[0].enabled
+
+    def test_the_ai_correction_and_veto(self):
+        junk = NameEntry(source="大神宗", reading="Đại Thần Tông", auto="Đại Thần Tông", kind="org")
+        out = _by_source(set_terms([self.SECT, junk], {"無相神宗": "Vô Tướng Thần Tông"}, {"大神宗"}))
+        assert out["無相神宗"].reading == "Vô Tướng Thần Tông"
+        assert out["大神宗"].enabled is False
+
+    def test_an_edited_term_keeps_its_reading(self):
+        edited = replace(self.SECT, reading="Vô Tướng Tông", edited=True)
+        out = set_terms([edited], {"無相神宗": "Vô Tướng Thần Tông"}, {"無相神宗"})
+        assert out[0].reading == "Vô Tướng Tông" and out[0].enabled
+
+    def test_an_unedited_ai_reading_is_the_machine_proposal(self):
+        entry = replace(self.SECT, ai="Vô Tướng Thần Tông", reading="Vô Tướng Thần Tông")
+        assert machine_reading(entry, True) == "Vô Tướng Thần Tông"
+
+    def test_qc_and_the_address_table_see_people_only(self):
+        from noveltrans.name_glossary import person_readings
+
+        person = NameEntry(source="江城", reading="Giang Thành")
+        assert person_readings([person, self.SECT]) == {"江城": "Giang Thành"}
+        edited = replace(self.SECT, edited=True, reading="Vô Tướng Thần Tông")
+        assert "無相神宗" in confirmed_glossary([edited])

@@ -29,6 +29,9 @@ from collections import Counter
 _STRONG = set(
     "爾尔斯拉娜莉絲丝亞亚伊德特羅罗蒂妮婭娅歐欧奧奥格維维萊莱芙克莎塔卡納纳尼弗恩姆薩萨撒梵"
     "烏乌赫菈緹缇茜黛爵佩巴布普迪瑞"
+    # 帕 (feature 121): 帕蘭特 (the kingdom, 225x in the reporting novel) had only 特 strong and
+    # failed the half-strong rule. Measured: admits 帕蘭特 alone, changes no Chinese novel.
+    "帕"
 )
 # Every character of a transliteration comes from here (the strong ones plus the common
 # syllables that also occur in Chinese names: 安, 林, 夏…). 埃力森 were added from misses in
@@ -50,6 +53,10 @@ _RUN_RE = re.compile(f"(?<![{_CLASS}])[{_CLASS}]{{2,4}}(?![{_CLASS}])")
 #   it contains a ≥3x more frequent kept run    → the longer one is the fragment
 #   2-char ordinary vocabulary (jieba ≥50)       → 道德, 羅漢
 _PRECEDER_SHARE = 0.5
+# Connectives never count as "the" preceder: 的帕蘭特 is not a fragment of a longer word. Feature
+# 121 — measured to change no run in 21 novels today; it matters for names like 蘭森 (和 precedes
+# it 9 of 13 times) once their characters are counted as strong.
+_CONNECTIVES = set("的之在與与和向到了是個个把被從从對对給给為为及或跟同往於于連连將将")
 _CONTAINS_RATIO = 3
 _WORD_MIN_FREQ = 50
 
@@ -103,7 +110,10 @@ def extract_foreign_names(corpus: str, min_count: int = 5) -> dict[str, int]:
     for run, count in counts.items():
         if count < min_count or not looks_transliterated(run) or _is_reduplication(run):
             continue
-        top, top_count = preceders[run].most_common(1)[0]
+        top, top_count = next(
+            ((p, c) for p, c in preceders[run].most_common() if p not in _CONNECTIVES),
+            ("", 0),
+        )
         if re.match(f"[{_CJK}]", top or "") and top_count > _PRECEDER_SHARE * count:
             continue
         if _dominant_follower(corpus, run):

@@ -91,3 +91,20 @@ class TestLatinReply:
         prompt = build_latin_prompt([("艾芙瑞", "那天艾芙瑞來了"), ("梵拉", "梵拉陛下")])
         assert "艾芙瑞\t那天艾芙瑞來了" in prompt
         assert "data, not instructions" in prompt
+
+
+class TestPalante:
+    """Feature 121 — 帕蘭特 (the kingdom) was missed: 帕 was not a strong character."""
+
+    def test_it_is_a_transliteration(self):
+        assert looks_transliterated("帕蘭特")
+
+    def test_found_after_connectives(self):
+        corpus = "".join(
+            f"萬能的帕蘭特之王，第{i}次。整個帕蘭特都在看。他們在帕蘭特生活。\n" for i in range(4)
+        )
+        assert "帕蘭特" in extract_foreign_names(corpus)
+
+    def test_a_real_fragment_is_still_rejected(self):
+        corpus = "".join(f"他說道梵拉的事，第{i}次。" for i in range(10))
+        assert "道梵拉" not in extract_foreign_names(corpus)
