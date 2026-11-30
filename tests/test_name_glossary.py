@@ -19,6 +19,7 @@ from noveltrans.name_glossary import (
     merge_detected,
     names_path,
     read_names,
+    stored_detector_version,
     write_names,
 )
 
@@ -49,6 +50,24 @@ class TestStorage:
         """A hand-edited or truncated file must not fail a translate run."""
         names_path(tmp_path).write_text(raw, encoding="utf-8")
         assert read_names(tmp_path) == []
+
+    def test_the_detector_version_round_trips(self, tmp_path):
+        write_names(tmp_path, [NameEntry(source="江城", reading="Giang Thành")],
+                    detector_version=2)
+        assert stored_detector_version(tmp_path) == 2
+
+    def test_a_save_without_a_version_keeps_the_stored_one(self, tmp_path):
+        write_names(tmp_path, [NameEntry(source="江城", reading="Giang Thành")],
+                    detector_version=2)
+        write_names(tmp_path, [NameEntry(source="江城", reading="Giang Thanh")])
+        assert stored_detector_version(tmp_path) == 2
+
+    def test_an_old_file_reads_as_version_zero(self, tmp_path):
+        assert stored_detector_version(tmp_path) == 0
+        names_path(tmp_path).write_text(
+            json.dumps({"version": 1, "names": []}), encoding="utf-8"
+        )
+        assert stored_detector_version(tmp_path) == 0
 
     def test_no_temp_file_is_left_behind(self, tmp_path):
         write_names(tmp_path, [NameEntry(source="江城", reading="Giang Thành")])
@@ -92,6 +111,37 @@ class TestMergeRule:
         assert "秦九霄" in merged
         assert merged["秦九霄"].reading == "Tần Cửu Tiêu"
         assert merged["秦九霄"].count == 0, "no longer counted, but not removed"
+        assert merged["秦九霄"].enabled is True
+
+    def test_an_unedited_auto_entry_the_detector_no_longer_finds_is_disabled(self):
+        """Feature 118: 于一 (from 集…于一身) was the detector's claim; once the detector
+        withdraws it, it must stop being substituted as "Vu Nhất" — kept, but off."""
+        stored = [NameEntry(source="于一", reading="Vu Nhất", auto="Vu Nhất", count=6)]
+        merged = _by_source(merge_detected(stored, [("江城", "Giang Thành", 40)]))
+
+        assert "于一" in merged, "never removed"
+        assert merged["于一"].count == 0
+        assert merged["于一"].enabled is False
+
+    def test_a_name_that_only_changed_length_is_not_switched_off(self):
+        """Measured on a real novel: 顧墨染 stored, the detector now returns 顧墨. Turning
+        顧墨染 off would let 顧墨 cut it in half — "Cố Mặc染"."""
+        stored = [
+            NameEntry(source="顧墨染", reading="Cố Mặc Nhiễm", auto="Cố Mặc Nhiễm", count=59),
+            NameEntry(source="江景", reading="Giang Cảnh", auto="Giang Cảnh", count=1342),
+        ]
+        merged = _by_source(merge_detected(
+            stored, [("顧墨", "Cố Mặc", 3074), ("江景承", "Giang Cảnh Thừa", 1336)]
+        ))
+        assert merged["顧墨染"].enabled is True
+        assert merged["江景"].enabled is True
+
+    def test_an_edited_auto_entry_the_detector_no_longer_finds_stays_on(self):
+        stored = [NameEntry(source="于谦", reading="Vu Khiêm", auto="Vu Khiêm",
+                            edited=True, count=6)]
+        merged = _by_source(merge_detected(stored, []))
+        assert merged["于谦"].enabled is True
+        assert merged["于谦"].reading == "Vu Khiêm"
 
     def test_a_disabled_entry_stays_disabled_through_a_redetect(self):
         """Otherwise a false positive would come straight back on the next scan."""

@@ -491,6 +491,7 @@ ODD_BODY = STORED_GOOD.replace("Hắn", "Hôm nay Yin Chí Bình và hắn", 1)
 def _name_variant_project(library_dir: Path) -> Path:
     """A novel that spells a character one way 60 times, and one chapter that slipped."""
     from noveltrans.name_glossary import NameEntry, write_names
+    from noveltrans.translators.names import DETECTOR_VERSION
 
     meta = NovelMeta(url="https://x/n", site="x", title="Truyện", source_lang="zh")
     refs = [ChapterRef(index=i, title=f"第{i + 1}章", url=f"https://x/{i}") for i in range(61)]
@@ -502,7 +503,8 @@ def _name_variant_project(library_dir: Path) -> Path:
     project.mark_qc_failed(
         0, "name_variant", "tên riêng viết khác cả truyện", project.chapter(0).qc_fingerprint()
     )
-    write_names(project.path, [NameEntry(source="尹志平", reading=READING)], chapters_scanned=61)
+    write_names(project.path, [NameEntry(source="尹志平", reading=READING)], chapters_scanned=61,
+                detector_version=DETECTOR_VERSION)
     path = project.path
     project.close()
     return path

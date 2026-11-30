@@ -16,6 +16,9 @@ so the atomic write below never pushes a partial file).
     A detection never changes `reading` on an entry the user edited, and never removes
     an entry.
 
+(Feature 118 refined the second half: an UNEDITED auto entry the detector no longer finds is
+kept but switched off — it was the detector's claim, and the detector has withdrawn it.)
+
 Without that, re-scanning a novel would silently undo the user's own corrections — destroying
 the one thing this file exists to provide. `auto` records what the detector last produced so
 an *unedited* entry can still follow a future improvement to the Hán-Việt table, while an
@@ -128,14 +131,44 @@ def read_names(project_path: Path) -> list[NameEntry]:
     return entries
 
 
+def stored_detector_version(project_path: Path) -> int:
+    """The `DETECTOR_VERSION` the stored list was last detected with; 0 when unknown.
+
+    Every file written before feature 118 has no `"detector"` field and so reads as 0, which
+    is what makes the translate run re-detect it once with the improved detector.
+    """
+    try:
+        data = json.loads(names_path(project_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return 0
+    if not isinstance(data, dict):
+        return 0
+    try:
+        return int(data.get("detector") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 def write_names(
-    project_path: Path, entries: list[NameEntry], *, chapters_scanned: int = 0
+    project_path: Path,
+    entries: list[NameEntry],
+    *,
+    chapters_scanned: int = 0,
+    detector_version: int | None = None,
 ) -> None:
-    """Overwrite the name list (atomic temp-file + replace)."""
+    """Overwrite the name list (atomic temp-file + replace).
+
+    `detector_version` is passed only by a path that has just run detection; `None` keeps
+    whatever the file already records, so saving hand edits does not mark an old list as
+    re-detected.
+    """
+    if detector_version is None:
+        detector_version = stored_detector_version(project_path)
     path = names_path(project_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     body = {
         "version": _VERSION,
+        "detector": detector_version,
         "detected_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "chapters_scanned": chapters_scanned,
         "names": [e.as_dict() for e in entries],
@@ -156,7 +189,14 @@ def merge_detected(
       edited this one, so an untouched entry still tracks a better table later;
     * detected only — append it, disabled when there is no reading to substitute;
     * stored only — keep it with `count = 0`. This is what protects a hand-typed name the
-      detector cannot see.
+      detector cannot see. An unedited AUTO entry is also switched off (feature 118): the
+      detector put it there and now rejects it — e.g. 于一 from 集…于一身, which was being
+      substituted as "Vu Nhất". It is kept, not removed, so the user can tick it back on.
+      Trade-off: an auto entry the user deliberately left on without editing is turned off
+      if a later detector stops finding it; a novel's text only grows, so this is rare.
+      NOT withdrawn when a detected name extends it or is a prefix of it: that is the same
+      person's name changing length as chapters arrive (顧墨染 stored, 顧墨 now detected),
+      and switching the longer one off would let the shorter one cut it — "Cố Mặc染".
     """
     found = {source: (reading, count) for source, reading, count in detected}
     merged: list[NameEntry] = []
@@ -164,7 +204,14 @@ def merge_detected(
     for entry in stored:
         hit = found.pop(entry.source, None)
         if hit is None:
-            merged.append(replace(entry, count=0))
+            withdrawn = (
+                entry.origin == ORIGIN_AUTO
+                and not entry.edited
+                and not _overlaps_a_detected_name(entry.source, detected)
+            )
+            merged.append(
+                replace(entry, count=0, enabled=False if withdrawn else entry.enabled)
+            )
             continue
         auto, count = hit
         reading = entry.reading if entry.edited else (auto or entry.reading)
@@ -185,6 +232,10 @@ def merge_detected(
             )
         )
     return merged
+
+
+def _overlaps_a_detected_name(source: str, detected: list[tuple[str, str, int]]) -> bool:
+    return any(d.startswith(source) or source.startswith(d) for d, _r, _c in detected)
 
 
 def applied_glossary(entries: list[NameEntry]) -> dict[str, str]:
@@ -235,6 +286,16 @@ def build_from_project(project) -> list[NameEntry]:
     """
     from noveltrans.translators.names import detect_names
 
+    return merge_detected([], detect_names(_project_corpus(project)))
+
+
+def redetect_project(project, stored: list[NameEntry]) -> list[NameEntry]:
+    """Re-run detection over the whole novel and fold it into `stored` (see `merge_detected`)."""
+    from noveltrans.translators.names import detect_names
+
+    return merge_detected(stored, detect_names(_project_corpus(project)))
+
+
+def _project_corpus(project) -> str:
     chapters = [c for c in project.chapters() if c.content]
-    corpus = "\n".join(c.title + "\n" + c.content for c in chapters)
-    return merge_detected([], detect_names(corpus))
+    return "\n".join(c.title + "\n" + c.content for c in chapters)

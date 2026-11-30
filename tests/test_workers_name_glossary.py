@@ -9,13 +9,21 @@ until this feature that only happened for Google.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 
 from noveltrans.gui.workers import TranslateWorker
 from noveltrans.models import ChapterRef, NovelMeta
-from noveltrans.name_glossary import NameEntry, names_path, read_names, write_names
+from noveltrans.name_glossary import (
+    NameEntry,
+    names_path,
+    read_names,
+    stored_detector_version,
+    write_names,
+)
+from noveltrans.translators.names import DETECTOR_VERSION
 from noveltrans.storage import NovelProject
 
 NAME = "夏檸七"
@@ -77,7 +85,7 @@ class TestUngating:
     def test_an_llm_engine_now_gets_the_substituted_name(self, qapp, library_dir, seen):
         """Fails before feature 072: the glossary was gated to Google, so `cli` saw 夏檸七."""
         path = _zh_project(library_dir, [f"{NAME}走進院子。"])
-        write_names(path, [NameEntry(source=NAME, reading=READING)])
+        write_names(path, [NameEntry(source=NAME, reading=READING)], detector_version=DETECTOR_VERSION)
 
         _run(path, engine="cli")
 
@@ -88,7 +96,7 @@ class TestUngating:
     def test_google_still_substitutes(self, qapp, library_dir, seen):
         """No regression to the path that already worked."""
         path = _zh_project(library_dir, [f"{NAME}走進院子。"])
-        write_names(path, [NameEntry(source=NAME, reading=READING)])
+        write_names(path, [NameEntry(source=NAME, reading=READING)], detector_version=DETECTOR_VERSION)
 
         _run(path, engine="google")
 
@@ -97,7 +105,7 @@ class TestUngating:
     def test_an_english_target_is_left_alone(self, qapp, library_dir, seen):
         """Hán-Việt readings are Vietnamese; injecting them into a zh→en run is nonsense."""
         path = _zh_project(library_dir, [f"{NAME}走進院子。"])
-        write_names(path, [NameEntry(source=NAME, reading=READING)])
+        write_names(path, [NameEntry(source=NAME, reading=READING)], detector_version=DETECTOR_VERSION)
 
         _run(path, engine="cli", target="en")
 
@@ -106,7 +114,7 @@ class TestUngating:
 
     def test_a_disabled_entry_is_not_substituted(self, qapp, library_dir, seen):
         path = _zh_project(library_dir, [f"{NAME}走進院子。"])
-        write_names(path, [NameEntry(source=NAME, reading=READING, enabled=False)])
+        write_names(path, [NameEntry(source=NAME, reading=READING, enabled=False)], detector_version=DETECTOR_VERSION)
 
         _run(path, engine="cli")
 
@@ -121,7 +129,7 @@ class TestCrossChapterConsistency:
         path = _zh_project(
             library_dir, [f"{NAME}走進院子。", f"風吹過，{NAME}抬起頭。"]
         )
-        write_names(path, [NameEntry(source=NAME, reading=READING)])
+        write_names(path, [NameEntry(source=NAME, reading=READING)], detector_version=DETECTOR_VERSION)
 
         _run(path, engine="cli")
 
@@ -162,9 +170,52 @@ class TestFirstRun:
             "noveltrans.name_glossary.build_from_project",
             lambda project: called.__setitem__("n", called["n"] + 1) or [],
         )
+        monkeypatch.setattr(
+            "noveltrans.name_glossary.redetect_project",
+            lambda project, stored: called.__setitem__("n", called["n"] + 1) or stored,
+        )
         path = _zh_project(library_dir, [f"{NAME}走進院子。"])
-        write_names(path, [NameEntry(source=NAME, reading=READING)])
+        write_names(path, [NameEntry(source=NAME, reading=READING)],
+                    detector_version=DETECTOR_VERSION)
 
         _run(path, engine="cli")
 
         assert called["n"] == 0
+
+
+class TestOldDetectorListIsRedetected:
+    """Feature 118 — a list saved by an older detector is re-detected once, so 于一 (from
+    集…于一身) stops being substituted as "Vu Nhất" in novels already scanned."""
+
+    def _old_file(self, path: Path) -> None:
+        names_path(path).write_text(json.dumps({"version": 1, "names": [
+            {"source": "于一", "reading": "Vu Nhất", "auto": "Vu Nhất", "count": 6},
+            {"source": "江城", "reading": "Giang Thanh", "auto": "Giang Thành",
+             "edited": True, "count": 9},
+            {"source": "秦九霄", "reading": "Tần Cửu Tiêu", "origin": "manual"},
+        ]}, ensure_ascii=False), encoding="utf-8")
+
+    def test_a_withdrawn_auto_entry_is_switched_off(self, qapp, library_dir, seen, monkeypatch):
+        calls = {"n": 0}
+
+        def fake_detect(corpus, min_count=5):
+            calls["n"] += 1
+            return [(NAME, READING, 40)]
+
+        monkeypatch.setattr("noveltrans.translators.names.detect_names", fake_detect)
+        path = _zh_project(library_dir, ["灵动于一身的气质，江城和秦九霄。"])
+        self._old_file(path)
+
+        _run(path, engine="cli")
+
+        by_source = {e.source: e for e in read_names(path)}
+        assert by_source["于一"].enabled is False
+        assert "Vu Nhất" not in seen.text
+        assert by_source["江城"].enabled and by_source["江城"].reading == "Giang Thanh"
+        assert by_source["秦九霄"].enabled and by_source["秦九霄"].reading == "Tần Cửu Tiêu"
+        assert NAME in by_source
+        assert stored_detector_version(path) == DETECTOR_VERSION
+        assert calls["n"] == 1
+
+        _run(path, engine="cli")
+        assert calls["n"] == 1, "re-detected again on the second run"

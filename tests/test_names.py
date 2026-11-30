@@ -138,3 +138,57 @@ class TestSurnameReadings:
 
         # 任 inside a word keeps its ordinary reading — the override is positional.
         assert to_hanviet("任何", as_name=False) == "Nhâm Hà"
+
+
+class TestFunctionWordSurnames:
+    """Feature 118 — 于 / 向 / 连 / 連 are a preposition far more often than a surname.
+
+    Reported: 灵动于一身的气质 came out as "khí chất và dung mạo Vu Nhất", because 于一 had been
+    learnt as a person and substituted before translation.
+    """
+
+    SENTENCE = "当然，苍瑶最出名的不仅仅是可爱与灵动于一身的气质与容貌"
+
+    def _filler(self, word: str, times: int) -> str:
+        # the given part used on its own, as in real prose
+        return "".join(f"第{i}天，{word}出现了。" for i in range(times))
+
+    def test_the_reported_sentence_is_left_alone(self):
+        corpus = (
+            self.SENTENCE + "。急于一时。处于一种状态。不至于一直这样。等于一个笑话。"
+            "集万千宠爱于一身。" + "".join(f"他第{i}次看了一眼，一个人走了。" for i in range(20))
+        )
+        assert "于一" not in extract_names(corpus)
+        assert apply_glossary(self.SENTENCE, build_glossary(corpus)) == self.SENTENCE
+
+    def test_a_preposition_before_another_name_is_not_a_name(self):
+        corpus = (
+            "对于暖暖来说。至于暖暖呢。属于暖暖的。关于暖暖的事。终于暖暖笑了。"
+            + self._filler("暖暖", 30)
+        )
+        assert "于暖暖" not in extract_names(corpus)
+
+    def test_towards_a_name_is_not_a_name(self):
+        corpus = (
+            "他看向簡攸。她走向簡攸。眾人望向簡攸。轉向簡攸說。衝向簡攸。"
+            + self._filler("簡攸", 30)
+        )
+        assert "向簡攸" not in extract_names(corpus)
+
+    def test_vocabulary_and_numerals_are_rejected(self):
+        corpus_of = TestFamousNamesAreNotDroppedAsVocabulary()._corpus
+        for word in ("向日葵", "連成一", "连一"):
+            assert word not in extract_names(corpus_of(word)), word
+
+    def test_a_genuine_yu_name_is_kept(self):
+        corpus_of = TestFamousNamesAreNotDroppedAsVocabulary()._corpus
+        assert "于谦" in extract_names(corpus_of("于谦"))
+        assert "于子瑜" in extract_names(corpus_of("于子瑜"))
+
+    def test_the_rule_is_limited_to_function_word_surnames(self):
+        """江白 has a very common given character, but 江 is not a preposition."""
+        corpus = (
+            TestFamousNamesAreNotDroppedAsVocabulary()._corpus("江白")
+            + "".join(f"白天{i}，雪白的墙。" for i in range(80))
+        )
+        assert "江白" in extract_names(corpus)
