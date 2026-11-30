@@ -17,7 +17,8 @@ so the atomic write below never pushes a partial file).
     an entry.
 
 (Feature 118 refined the second half: an UNEDITED auto entry the detector no longer finds is
-kept but switched off — it was the detector's claim, and the detector has withdrawn it.)
+kept but switched off — it was the detector's claim, and the detector has withdrawn it.
+Feature 119's 方/萬/万 fix reaches stored lists through the same path.)
 
 Without that, re-scanning a novel would silently undo the user's own corrections — destroying
 the one thing this file exists to provide. `auto` records what the detector last produced so

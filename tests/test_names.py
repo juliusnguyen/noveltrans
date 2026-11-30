@@ -192,3 +192,57 @@ class TestFunctionWordSurnames:
             + "".join(f"白天{i}，雪白的墙。" for i in range(80))
         )
         assert "江白" in extract_names(corpus)
+
+
+class TestWordTailSurnames:
+    """Feature 119 — 方 / 萬 / 万 learnt from the END of a word: 對方|一眼, 前方|看去, 數萬|人.
+
+    Every fixture is built from real sentences in the measured library. Feature 118's rule
+    (adding these to `_FUNCTION_WORD_SURNAMES`) was rejected: it loses 方視, 方兄, 方某 and
+    萬師叔 — exactly the real-name cases kept below.
+    """
+
+    JUNK = {
+        "方一": "他被對方一眼看穿。前方一隊人馬出現。下方一片漆黑。打對方一個措手不及。"
+                "心裡有個地方一直隱隱作痛。上方一道光。",
+        "方看": "他朝前方看去。她向下方看了一眼。眾人朝後方看去。不讓對方看出心思。"
+                "到地方看看。眾人朝前方看了過去。",
+        "方之": "對方之所以沒有發怒。視察完其他地方之後。對方之前傳言最多。本就是落落大方之人。"
+                "身處北方之人。與南方之人不同。",
+        "方設": "他們想方設法提高佃租。在水利的地方設下貢獻碑。在最穩妥的地方設伏。"
+                "掉入對方設好的局。兩人想方設法攪黃婚事。又想方設法地恢復。",
+        "萬隻": "幾萬隻角羊才有一隻。買下了數萬隻狂戰妖靈。至少也有十多萬隻了。上萬隻黑風妖。"
+                "千萬隻妖靈。一萬隻黑風妖。",
+        "萬人": "幾十萬人當中也不見得。足以容納數萬人觀戰。朝廷出動上萬人。之前兩萬人圍剿。"
+                "足足百萬人的大城。千萬人之中。",
+        "萬死": "「臣萬死！」薛舜德頓時跪下。「奴婢萬死！」高士林連忙道。「屬下萬死！」布衣少女說。"
+                "「臣罪該萬死。」「微臣萬死！」晚輩萬死不辭。",
+        "万啊": "他就赚了四十万啊！十万啊！那可是一千万啊！也剩不下一千万啊！一百多万啊！",
+    }
+
+    def test_word_endings_are_not_names(self):
+        for name, corpus in self.JUNK.items():
+            assert name not in extract_names(corpus), name
+
+    def test_the_sentence_is_left_alone(self):
+        sentence = "他被對方一眼看穿。"
+        corpus = self.JUNK["方一"]
+        assert apply_glossary(sentence, build_glossary(corpus)) == sentence
+
+    def test_real_names_are_kept(self):
+        corpus_of = TestFamousNamesAreNotDroppedAsVocabulary()._corpus
+        cases = {
+            # a few occurrences sit after a word-forming char, still a name
+            "方佟": corpus_of("方佟") + "只見方佟笑了。這方佟一眼。我叫方佟！",
+            "方鈺": corpus_of("方鈺") + "對方鈺說。這方鈺。",
+            # a minor character with 2 of 7 occurrences bound — the closest real case measured
+            "方視": "他叫方視，是博爾首的人。//方視臉都綠了。//方視自己也懵了。紛紛向方視道喜。"
+                    "對方視也這麼了解。齊刷刷看向方視。只見方視渾身顫抖。",
+            "方兄": "“方兄厲害厲害！”“方兄，沒必要……”這位方兄怎麼沒去。“對，就是方兄！”"
+                    "“方兄請。”“方兄！”",
+            "萬奇柳": corpus_of("萬奇柳"),
+            "万乐安": corpus_of("万乐安"),
+            "萬師叔": corpus_of("萬師叔"),
+        }
+        for name, corpus in cases.items():
+            assert name in extract_names(corpus), name

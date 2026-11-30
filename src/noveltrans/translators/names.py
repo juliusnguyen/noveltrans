@@ -66,7 +66,9 @@ _FUNCTION_CHARS = set(
     "會会能可要當当從从對对上下裏里外前後后中間间到出入起過过再又或而且但如果"
     "因所以什麼么怎樣样已經经曾即使得地你我他她它咱您誰谁很太最更些每次回件事"
     "時时候讓让給给收拾接站坐走跑飛飞開开關关說说話话道問问答叫喊聽听見见知覺觉"
-    "自己"
+    # 死 (feature 119): 萬死 from 臣萬死 / 萬死不辭 was learnt as a person (66x in one novel).
+    # 死 is never part of a given name; it was the only detected candidate containing it.
+    "自己死"
 )
 
 # Kinship/title words: 傅先生 is "Mr. Fu", not a given name.
@@ -96,13 +98,32 @@ _DETERMINER_CHARS = set("一二三四五六七八九十兩两幾几那這这半�
 # Rejected alternatives: accepting only 3-character names (still lets 于暖暖, 于大启, 向簡攸,
 # 向日葵 through) and requiring a punctuation preceder (連 opens clauses; 于暖暖 never follows
 # punctuation). Known survivor: 連人帶 (from 連人帶馬, 2 novels) — left to the review dialog.
-DETECTOR_VERSION = 2  # bump whenever extract_names starts rejecting what it used to accept
+DETECTOR_VERSION = 3  # bump whenever extract_names starts rejecting what it used to accept
+                      # (2: feature 118, 于/向/连; 3: feature 119, 方/萬/万)
 _FUNCTION_WORD_SURNAMES = set("于向连連")
 
 # How many times more often the given part must appear WITHOUT the surname before the pair is
 # taken to be "preposition + word". 于暖暖 ~985x, 于大启 ~80x, 向簡攸 ~52x; among the library's
 # top 100 genuine names (all surnames) not one reaches 3x.
 _STANDS_ALONE_RATIO = 3
+
+# Surnames that are also the LAST character of everyday words: 方 (对方, 双方, 地方, 前方…) and
+# 萬/万 (数万, 十万, 上万…). Feature 119: 方一 from 被對方一眼看穿 and 萬人 from 數萬人 were
+# substituted as "Phương Nhất" / "Vạn Nhân". Measured over a 20-novel library: 50 detected
+# candidates — 11 real people (方佟, 方鈺, 萬奇柳, 万乐安…), 7 proper nouns (萬法, 万年县…), 31 junk.
+#
+# 118's `_FUNCTION_WORD_SURNAMES` rule is NOT reused: these are common real surnames, and its
+# stands-alone ratio does not separate them (方視 45x, 萬劍 63x vs junk 萬死 21x) — it would
+# lose 方視, 方兄, 方某 and 萬師叔. What does separate them is the character BEFORE the candidate:
+# see `_is_word_tail`. Real names measured at most 0.29 bound (方視, 7 hits), junk 0.5–1.0; of
+# all 603 candidates with 30+ hits, any surname, 600 are below 0.1. Result: 30 of 31 junk
+# removed, no real name or proper noun lost. Known survivor: 万字 (author's notes, 今天万字) —
+# left to the review dialog.
+_WORD_TAIL_SURNAMES = set("方萬万")
+_WAN = set("萬万")
+_NUMERAL_PRECEDERS = set("一二三四五六七八九十百千萬万億亿兩两幾几數数多余餘來来上")
+_BOUND_PRECEDER_SHARE = 0.5
+_BOUND_PRECEDER_MIN_FREQ = 100  # jieba freq for preceder+surname to count as a word (对方)
 
 
 @lru_cache(maxsize=1)
@@ -211,6 +232,8 @@ def extract_names(corpus: str, min_count: int = 5) -> dict[str, int]:
             corpus, candidate, given_part
         ):
             continue
+        if candidate[0] in _WORD_TAIL_SURNAMES and _is_word_tail(corpus, candidate):
+            continue
         # Ordinary vocabulary whose first char happens to be a surname (安全, 高興, 許多…).
         #
         # ONLY for two-character candidates. A longer one has already had to survive the
@@ -256,6 +279,27 @@ def _is_function_word_phrase(corpus: str, candidate: str, given_part: str) -> bo
     if any(char in _DETERMINER_CHARS for char in given_part):
         return True
     return _is_common_word(candidate, min_freq=1)
+
+
+def _is_word_tail(corpus: str, candidate: str) -> bool:
+    """True if `candidate` (starting with 方/萬/万) is mostly the END of a word, not a surname.
+
+    An occurrence is "bound" when the preceding character forms a word with the surname
+    (對方|一眼, 前方|看去, 想方|設法) or, for 萬/万, is a numeral (數萬|隻, 十万|啊).
+    """
+    surname = candidate[0]
+    total = bound = 0
+    start = corpus.find(candidate)
+    while start != -1:
+        total += 1
+        prev = corpus[start - 1] if start else ""
+        if prev and (
+            (surname in _WAN and (prev in _NUMERAL_PRECEDERS or prev.isdigit()))
+            or _is_common_word(prev + surname, min_freq=_BOUND_PRECEDER_MIN_FREQ)
+        ):
+            bound += 1
+        start = corpus.find(candidate, start + len(candidate))
+    return bool(total) and bound >= _BOUND_PRECEDER_SHARE * total
 
 
 def _dominant_follower(corpus: str, candidate: str) -> bool:
