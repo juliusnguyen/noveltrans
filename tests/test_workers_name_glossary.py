@@ -219,3 +219,23 @@ class TestOldDetectorListIsRedetected:
 
         _run(path, engine="cli")
         assert calls["n"] == 1, "re-detected again on the second run"
+
+    def test_a_list_from_the_previous_detector_is_redetected(
+        self, qapp, library_dir, seen, monkeypatch
+    ):
+        """Feature 119: a list already brought up to 118's detector must re-detect again, so
+        萬死 (from 臣萬死) stops being substituted as "Vạn Tử"."""
+        monkeypatch.setattr(
+            "noveltrans.translators.names.detect_names",
+            lambda corpus, min_count=5: [(NAME, READING, 40)],
+        )
+        path = _zh_project(library_dir, ["「臣萬死！」他跪下。"])
+        write_names(path, [NameEntry(source="萬死", reading="Vạn Tử", auto="Vạn Tử", count=66)],
+                    detector_version=DETECTOR_VERSION - 1)
+
+        _run(path, engine="cli")
+
+        by_source = {e.source: e for e in read_names(path)}
+        assert by_source["萬死"].enabled is False
+        assert "Vạn Tử" not in seen.text
+        assert stored_detector_version(path) == DETECTOR_VERSION
