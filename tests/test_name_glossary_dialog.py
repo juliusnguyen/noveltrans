@@ -327,3 +327,53 @@ class _FakeConfig:
 
     def cli_command_for(self, engine):
         return "claude"
+
+
+class TestKinds:
+    """Feature 121 — the "Loại" column and filter."""
+
+    SECT = NameEntry(source="羽神宗", reading="Vũ Thần Tông", auto="Vũ Thần Tông", count=859,
+                     kind="org")
+    PERSON = NameEntry(source=NAME, reading=AUTO, auto=AUTO, count=800)
+
+    def test_kind_is_shown_and_saved(self, qapp, project, monkeypatch):
+        from noveltrans.gui.name_glossary_dialog import _COL_KIND
+
+        dialog = _dialog(qapp, project, monkeypatch, [self.SECT, self.PERSON])
+        kinds = {dialog.table.item(r, _COL_SOURCE).text(): dialog.table.item(r, _COL_KIND).text()
+                 for r in range(dialog.table.rowCount())}
+        assert kinds == {"羽神宗": "Môn phái / tổ chức", NAME: "Người"}
+
+        row = next(r for r in range(2) if dialog.table.item(r, _COL_SOURCE).text() == "羽神宗")
+        dialog.table.item(row, _COL_KIND).setData(Qt.ItemDataRole.UserRole, "place")
+        monkeypatch.setattr(QMessageBox, "question",
+                            lambda *a, **k: QMessageBox.StandardButton.Cancel)
+        dialog._save()
+        assert {e.source: e.kind for e in read_names(project.path)}["羽神宗"] == "place"
+
+    def test_the_filter_hides_other_kinds(self, qapp, project, monkeypatch):
+        dialog = _dialog(qapp, project, monkeypatch, [self.SECT, self.PERSON])
+        dialog.kind_filter.setCurrentIndex(dialog.kind_filter.findData("org"))
+        visible = [dialog.table.item(r, _COL_SOURCE).text()
+                   for r in range(dialog.table.rowCount()) if not dialog.table.isRowHidden(r)]
+        assert visible == ["羽神宗"]
+
+    def test_a_rescan_keeps_the_detected_kind(self, qapp, project, monkeypatch):
+        dialog = _dialog(qapp, project, monkeypatch, [self.PERSON])
+        dialog._on_scanned([self.PERSON, self.SECT])
+        assert {e.source: e.kind for e in dialog._rows()}["羽神宗"] == "org"
+
+    def test_the_ai_reply_corrects_a_term(self, qapp, project, monkeypatch):
+        sect = NameEntry(source="無相神宗", reading="Vô Tương Thần Tông",
+                         auto="Vô Tương Thần Tông", count=59, kind="org")
+        monkeypatch.setattr(NameGlossaryDialog, "_rescan", lambda self: None)
+        write_names(project.path, [sect])
+        dialog = NameGlossaryDialog(project, engine="claude_cli", config=_FakeConfig())
+        monkeypatch.setattr(
+            "noveltrans.gui.name_glossary_dialog.CompletionWorker.start", lambda worker: None
+        )
+        dialog._ask_terms()
+        dialog._on_terms_reply("無相神宗 | Vô Tướng Thần Tông")
+
+        assert dialog.table.item(0, _COL_READING).text() == "Vô Tướng Thần Tông"
+        assert dialog._rows()[0].edited is False

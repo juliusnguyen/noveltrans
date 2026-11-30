@@ -447,14 +447,60 @@ class TranslateWorker(PausableWorker):
             )
 
         self._latin_note = ""
+        from noveltrans.name_glossary import person_entries
+        from noveltrans.translators.foreign_names import SUGGEST_SHARE, foreign_share
+
+        western = (
+            foreign_share({e.source: e.count for e in person_entries(entries) if e.enabled})
+            >= SUGGEST_SHARE
+        )
+        if entries:
+            entries = self._propose_terms(project, translator, entries, total, western)
         if latin and entries:
             entries = self._propose_latin(project, translator, entries, total)
-            from noveltrans.translators.foreign_names import SUGGEST_SHARE, foreign_share
-
-            if foreign_share({e.source: e.count for e in entries if e.enabled}) >= SUGGEST_SHARE:
+            if western:
                 from noveltrans.translators.foreign_names import LATIN_PROMPT_NOTE
 
                 self._latin_note = LATIN_PROMPT_NOTE
+        return entries
+
+    def _propose_terms(
+        self, project, translator, entries: list, total: int, western: bool
+    ) -> list:
+        """Feature 121: one completion call for place/sect/item terms not rendered yet.
+
+        Chinese-setting novels: the AI may only correct the Hán-Việt reading (two-reading
+        characters, 無相 → Vô Tướng) or veto a non-name. Western ones: it gives the Vietnamese
+        name, which switches on a term that arrived without a reading.
+        """
+        from noveltrans.name_glossary import (
+            set_terms,
+            stored_terms_asked,
+            term_candidates,
+            write_names,
+        )
+        from noveltrans.translators.foreign_names import context_snippet
+        from noveltrans.translators.terms import build_terms_prompt, parse_terms_reply
+
+        if not getattr(translator, "supports_completion", False):
+            return entries
+        asked = stored_terms_asked(project.path)
+        todo = term_candidates(entries, skip=set(asked))
+        if not todo:
+            return entries
+        self.progress.emit(0, total, f"Đang hỏi AI tên riêng cho {len(todo)} địa danh/vật phẩm…")
+        corpus = "\n".join(c.content for c in project.chapters() if c.content)
+        items = [(e.source, e.auto, context_snippet(corpus, e.source)) for e in todo]
+        try:
+            reply = translator.complete(build_terms_prompt(items, western=western))
+        except Exception:  # noqa: BLE001 — a failed proposal must never stop the run
+            return entries
+        sources = [src for src, _hv, _snip in items]
+        renderings, rejected = parse_terms_reply(
+            reply or "", sources, {e.source: e.auto for e in todo}, western=western
+        )
+        entries = set_terms(entries, renderings, rejected)
+        write_names(project.path, entries, terms_asked=asked + sources)
         return entries
 
     def _propose_latin(self, project, translator, entries: list, total: int) -> list:
@@ -1102,7 +1148,10 @@ class TranslateWorker(PausableWorker):
             if self.target_lang == "vi":
                 entries = self._prepare_names(project, translator, total)
                 glossary = applied_glossary(entries)
-                self._known_names = sorted(set(glossary.values()))
+                from noveltrans.name_glossary import person_readings
+
+                # People only (feature 121): the address table pairs characters, not sects.
+                self._known_names = sorted(set(person_readings(entries).values()))
                 # The address table (feature 113) is Vietnamese-only too: its terms are
                 # Vietnamese pronouns. Engines without a prompt (Google) simply never
                 # receive it — see `Translator.supports_context`.
@@ -1166,9 +1215,11 @@ class TranslateWorker(PausableWorker):
                 from noveltrans.translators.qc import build_name_profile
 
                 self.progress.emit(0, total, "Đang học cách truyện viết tên nhân vật…")
+                from noveltrans.name_glossary import person_readings
+
                 name_profile = build_name_profile(
                     (c.translated for c in project.chapters() if c.translated),
-                    applied_glossary(read_names(project.path)).values(),
+                    person_readings(read_names(project.path)).values(),
                 )
 
             ctx = _TranslateCtx(translator, qc_plans, title_plans, qc_judge)
@@ -1495,7 +1546,7 @@ class QcScanWorker(PausableWorker):
         self.limit = limit  # >0: the dialog's dry run — check this many and stop
 
     def run(self) -> None:
-        from noveltrans.name_glossary import applied_glossary, confirmed_glossary, read_names
+        from noveltrans.name_glossary import confirmed_glossary, read_names
         from noveltrans.translators.qc import build_name_profile, check_translation
 
         project = NovelProject.open(self.project_path)
@@ -1509,9 +1560,12 @@ class QcScanWorker(PausableWorker):
             # can learn how this book actually spells each character and flag the chapter
             # that disagrees. That needs no review step and no trust in the glossary's own
             # spelling; see `build_name_profile`.
+            from noveltrans.name_glossary import person_readings
+
+            # People only (feature 121): sect names made 3x as many false variant flags.
             profile = build_name_profile(
                 (c.translated for c in project.chapters() if c.translated),
-                applied_glossary(entries).values(),
+                person_readings(entries).values(),
             )
             address = None
             if self.settings.address_judge is not None:

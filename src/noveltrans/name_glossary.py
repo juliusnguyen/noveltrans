@@ -47,6 +47,14 @@ _VERSION = 1
 ORIGIN_AUTO = "auto"
 ORIGIN_MANUAL = "manual"
 
+# Feature 121: the list also holds places, sects and items (羽神宗, 凝魂丹). Old files are
+# all people. QC, the address table and the foreign-share signal look at people only.
+KIND_PERSON = "person"
+KIND_PLACE = "place"
+KIND_ORG = "org"
+KIND_ITEM = "item"
+KINDS = (KIND_PERSON, KIND_PLACE, KIND_ORG, KIND_ITEM)
+
 # Anything in these blocks is a Han character. Used to reject a substitution that would put
 # Chinese back into the text, or take an empty replacement that would DELETE the name.
 _CJK_RANGES = ((0x3400, 0x4DBF), (0x4E00, 0x9FFF), (0xF900, 0xFAFF), (0x20000, 0x2A6DF))
@@ -68,6 +76,8 @@ class NameEntry:
     count: int = 0  # occurrences as of the last detection
     origin: str = ORIGIN_AUTO  # "manual" entries survive a detection that misses them
     latin: str = ""  # feature 120: proposed Latin spelling of a transliterated name (Avery)
+    kind: str = KIND_PERSON  # feature 121: person / place / org / item
+    ai: str = ""  # feature 121: the AI's rendering of a non-person term (Vô Tướng Thần Tông)
 
     def as_dict(self) -> dict:
         return {
@@ -79,6 +89,8 @@ class NameEntry:
             "count": self.count,
             "origin": self.origin,
             "latin": self.latin,
+            "kind": self.kind,
+            "ai": self.ai,
         }
 
 
@@ -130,6 +142,8 @@ def read_names(project_path: Path) -> list[NameEntry]:
                 count=count,
                 origin=ORIGIN_MANUAL if row.get("origin") == ORIGIN_MANUAL else ORIGIN_AUTO,
                 latin=str(row.get("latin") or "").strip(),
+                kind=row.get("kind") if row.get("kind") in KINDS else KIND_PERSON,
+                ai=str(row.get("ai") or "").strip(),
             )
         )
     return entries
@@ -166,6 +180,12 @@ def stored_content_chapters(project_path: Path) -> int | None:
         return None
 
 
+def stored_terms_asked(project_path: Path) -> list[str]:
+    """Terms the translate run already asked the AI about (feature 121) — not asked again."""
+    value = _read_header(project_path).get("terms_asked")
+    return [str(v) for v in value] if isinstance(value, list) else []
+
+
 def stored_latin_asked(project_path: Path) -> list[str]:
     """Names the translate run already asked the AI to spell in Latin — not asked again."""
     value = _read_header(project_path).get("latin_asked")
@@ -193,6 +213,7 @@ def write_names(
     latin_mode: bool | None = None,
     content_chapters: int | None = None,
     latin_asked: list[str] | None = None,
+    terms_asked: list[str] | None = None,
 ) -> None:
     """Overwrite the name list (atomic temp-file + replace).
 
@@ -208,6 +229,8 @@ def write_names(
         content_chapters = stored_content_chapters(project_path)
     if latin_asked is None:
         latin_asked = stored_latin_asked(project_path)
+    if terms_asked is None:
+        terms_asked = stored_terms_asked(project_path)
     path = names_path(project_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     body = {
@@ -216,6 +239,7 @@ def write_names(
         "latin_foreign": bool(latin_mode),
         "content_chapters": content_chapters,
         "latin_asked": sorted(set(latin_asked)),
+        "terms_asked": sorted(set(terms_asked)),
         "detected_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "chapters_scanned": chapters_scanned,
         "names": [e.as_dict() for e in entries],
@@ -233,6 +257,8 @@ def machine_reading(entry: NameEntry, latin_mode: bool) -> str:
     """
     from noveltrans.translators.foreign_names import looks_transliterated
 
+    if entry.kind != KIND_PERSON:
+        return entry.ai or entry.auto  # feature 121: the AI's correction, else Hán-Việt
     if latin_mode and entry.latin and looks_transliterated(entry.source):
         return entry.latin
     return entry.auto
@@ -267,6 +293,55 @@ def latin_candidates(entries: list[NameEntry], skip: set[str] | frozenset = froz
     )
 
 
+def person_entries(entries: list[NameEntry]) -> list[NameEntry]:
+    return [e for e in entries if e.kind == KIND_PERSON]
+
+
+def person_readings(entries: list[NameEntry]) -> dict[str, str]:
+    """`applied_glossary` restricted to people — for QC's name profile and the address table.
+
+    Measured on one xianxia novel: feeding sect names to the QC name profile took its false
+    "name spelt differently" flags from 4 to 12 chapters of 520 ("vân thần tông (thường viết
+    vũ thần tông)") and would have offered to rewrite one sect into another.
+    """
+    return applied_glossary(person_entries(entries))
+
+
+def term_candidates(
+    entries: list[NameEntry], skip: set[str] | frozenset = frozenset()
+) -> list[NameEntry]:
+    """Auto-detected, unedited non-person terms the AI has not rendered yet, most frequent first."""
+    return sorted(
+        (
+            e for e in entries
+            if e.kind != KIND_PERSON and not e.edited and e.origin == ORIGIN_AUTO
+            and not e.ai and e.source not in skip and (e.enabled or not e.reading)
+        ),
+        key=lambda e: -e.count,
+    )
+
+
+def set_terms(
+    entries: list[NameEntry], renderings: dict[str, str], rejected: set[str]
+) -> list[NameEntry]:
+    """Apply an AI reply for terms: fill `ai`, switch on what now has a reading, off what the AI
+    says is not a proper noun. Edited entries keep their reading; only terms are touched."""
+    out: list[NameEntry] = []
+    for e in entries:
+        if e.kind == KIND_PERSON:
+            out.append(e)
+        elif e.edited:
+            out.append(replace(e, ai=renderings.get(e.source, e.ai)))  # shown, not applied
+        elif e.source in renderings:
+            ai = renderings[e.source]
+            out.append(replace(e, ai=ai, reading=ai, enabled=e.enabled or not e.reading))
+        elif e.source in rejected and e.origin == ORIGIN_AUTO:
+            out.append(replace(e, enabled=False))
+        else:
+            out.append(e)
+    return out
+
+
 def set_latin(
     entries: list[NameEntry], proposals: dict[str, str], latin_mode: bool
 ) -> list[NameEntry]:
@@ -282,6 +357,7 @@ def merge_detected(
     detected: list[tuple[str, str, int]],
     *,
     latin_mode: bool = False,
+    kinds: dict[str, str] | None = None,
 ) -> list[NameEntry]:
     """Fold a fresh detection into the stored list, keeping every user decision.
 
@@ -335,6 +411,8 @@ def merge_detected(
                 enabled=bool(reading),  # nothing to substitute → off until filled in
                 count=count,
                 origin=ORIGIN_AUTO,
+                # A stored entry keeps the kind it has (the user may have relabelled it).
+                kind=(kinds or {}).get(source, KIND_PERSON),
             )
         )
     return merged
@@ -384,27 +462,45 @@ def confirmed_glossary(entries: list[NameEntry]) -> dict[str, str]:
     }
 
 
+def _detect(corpus: str, latin_mode: bool) -> tuple[list[tuple[str, str, int]], dict[str, str]]:
+    """People and (feature 121) Tier A place/sect/item terms, with each detected term's kind.
+
+    In a western-set novel a term's Hán-Việt reading is the wrong proposal (it would be
+    translated, not read), so terms arrive with no reading — added switched off until the AI
+    pass, or the user, gives them one.
+    """
+    from noveltrans.translators.foreign_names import SUGGEST_SHARE, foreign_share
+    from noveltrans.translators.names import detect_names
+    from noveltrans.translators.terms import extract_terms, term_kind, term_reading
+
+    persons = detect_names(corpus, foreign=latin_mode)
+    western = foreign_share({n: c for n, _r, c in persons}) >= SUGGEST_SHARE
+    terms = extract_terms(corpus, [n for n, _r, _c in persons])
+    known = {n for n, _r, _c in persons}
+    extra = [
+        (t, "" if western else term_reading(t), c)
+        for t, c in sorted(terms.items(), key=lambda kv: (-kv[1], kv[0]))
+        if t not in known
+    ]
+    return persons + extra, {t: term_kind(t) for t, _r, _c in extra}
+
+
 def build_from_project(project, *, latin_mode: bool = False) -> list[NameEntry]:
     """Detect names across the whole novel and wrap them as fresh entries.
 
     Uses the same corpus join the translate run has always used — titles and bodies of every
     chapter that has content.
     """
-    from noveltrans.translators.names import detect_names
-
-    return merge_detected([], detect_names(_project_corpus(project), foreign=latin_mode))
+    detected, kinds = _detect(_project_corpus(project), latin_mode)
+    return merge_detected([], detected, latin_mode=latin_mode, kinds=kinds)
 
 
 def redetect_project(
     project, stored: list[NameEntry], *, latin_mode: bool = False
 ) -> list[NameEntry]:
     """Re-run detection over the whole novel and fold it into `stored` (see `merge_detected`)."""
-    from noveltrans.translators.names import detect_names
-
-    return merge_detected(
-        stored, detect_names(_project_corpus(project), foreign=latin_mode),
-        latin_mode=latin_mode,
-    )
+    detected, kinds = _detect(_project_corpus(project), latin_mode)
+    return merge_detected(stored, detected, latin_mode=latin_mode, kinds=kinds)
 
 
 def _project_corpus(project) -> str:

@@ -21,12 +21,14 @@ from __future__ import annotations
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QDialog,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QMessageBox,
     QPushButton,
+    QStyledItemDelegate,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -34,15 +36,22 @@ from PySide6.QtWidgets import (
 
 from noveltrans.find_replace import FIELD_TRANSLATED, FIELD_TRANSLATED_TITLE, scan
 from noveltrans.name_glossary import (
+    KIND_ITEM,
+    KIND_ORG,
+    KIND_PERSON,
+    KIND_PLACE,
     ORIGIN_MANUAL,
     NameEntry,
     latin_candidates,
     machine_reading,
     merge_detected,
     read_names,
+    person_entries,
     rederive,
     set_latin,
+    set_terms,
     stored_latin_mode,
+    term_candidates,
     write_names,
 )
 from noveltrans.gui.widgets import SortableItem, enable_table_sorting
@@ -57,6 +66,7 @@ from noveltrans.translators.foreign_names import (
     parse_latin_reply,
 )
 from noveltrans.translators.names import to_hanviet
+from noveltrans.translators.terms import build_terms_prompt, parse_terms_reply
 
 # Workers still inside an engine call when the dialog closed: kept alive until they finish,
 # so Qt does not destroy a running thread.
@@ -66,6 +76,32 @@ _COL_SOURCE = 0  # also carries the "use this name" checkbox
 _COL_READING = 1
 _COL_AUTO = 2
 _COL_COUNT = 3
+_COL_KIND = 4  # feature 121
+
+_KIND_LABELS = {
+    KIND_PERSON: "Người",
+    KIND_PLACE: "Địa danh",
+    KIND_ORG: "Môn phái / tổ chức",
+    KIND_ITEM: "Vật phẩm / công pháp",
+}
+
+
+class _KindDelegate(QStyledItemDelegate):
+    """A combo box for the "Loại" column; the kind itself lives in UserRole."""
+
+    def createEditor(self, parent, option, index):  # noqa: N802 — Qt override
+        combo = QComboBox(parent)
+        for kind, label in _KIND_LABELS.items():
+            combo.addItem(label, kind)
+        return combo
+
+    def setEditorData(self, editor, index):  # noqa: N802 — Qt override
+        at = editor.findData(index.data(Qt.ItemDataRole.UserRole))
+        editor.setCurrentIndex(max(at, 0))
+
+    def setModelData(self, editor, model, index):  # noqa: N802 — Qt override
+        model.setData(index, editor.currentData(), Qt.ItemDataRole.UserRole)
+        model.setData(index, editor.currentText(), Qt.ItemDataRole.DisplayRole)
 
 # Below this, a reading is too short to replace safely across a whole novel — a
 # one-syllable name collides with ordinary Vietnamese words.
@@ -82,7 +118,7 @@ class NameGlossaryDialog(QDialog):
         self, project: NovelProject, parent=None, *, engine: str = "", config=None
     ):
         super().__init__(parent)
-        self.setWindowTitle("Tên nhân vật")
+        self.setWindowTitle("Tên riêng")
         self.resize(760, 540)
         self.project = project
         self._entries: list[NameEntry] = read_names(project.path)
@@ -94,6 +130,10 @@ class NameGlossaryDialog(QDialog):
         self.config = config
         self._latin_worker: CompletionWorker | None = None
         self._latin_asked: list[str] = []
+        self._terms_worker: CompletionWorker | None = None
+        self._terms_asked: list[str] = []
+        self._terms_auto: dict[str, str] = {}
+        self._terms_western = False
         self._filling = False  # guards the itemChanged handler against its own writes
 
         self.header = QLabel("")
@@ -120,10 +160,23 @@ class NameGlossaryDialog(QDialog):
         self.latin_button.clicked.connect(self._ask_latin)
         self.latin_button.setEnabled(self.latin_check.isChecked())
 
-        self.table = QTableWidget(0, 4)
+        self.table = QTableWidget(0, 5)
         self.table.setHorizontalHeaderLabels(
-            ["Tên gốc (✓ = dùng)", "Cách viết", "Máy đề xuất", "Số lần"]
+            ["Tên gốc (✓ = dùng)", "Cách viết", "Máy đề xuất", "Số lần", "Loại"]
         )
+        self.table.setItemDelegateForColumn(_COL_KIND, _KindDelegate(self.table))
+
+        self.kind_filter = QComboBox()
+        self.kind_filter.addItem("Tất cả loại", "")
+        for kind, label in _KIND_LABELS.items():
+            self.kind_filter.addItem(label, kind)
+        self.kind_filter.currentIndexChanged.connect(self._apply_filter)
+        self.terms_button = QPushButton("✨ Đề xuất tên địa danh/vật phẩm")
+        self.terms_button.setToolTip(
+            "Hỏi AI (engine đang chọn ở tab Dịch) cách viết đúng cho địa danh, môn phái, vật "
+            "phẩm, công pháp — sửa chữ đa âm (無相 → Vô Tướng) hoặc bỏ mục không phải tên riêng."
+        )
+        self.terms_button.clicked.connect(self._ask_terms)
         self.table.verticalHeader().setVisible(False)
         self.table.horizontalHeader().setSectionResizeMode(
             _COL_READING, QHeaderView.ResizeMode.Stretch
@@ -161,6 +214,8 @@ class NameGlossaryDialog(QDialog):
         latin_row.addWidget(self.latin_check)
         latin_row.addStretch(1)
         latin_row.addWidget(self.latin_button)
+        latin_row.addWidget(self.terms_button)
+        latin_row.addWidget(self.kind_filter)
 
         layout = QVBoxLayout(self)
         layout.addWidget(self.header)
@@ -183,7 +238,18 @@ class NameGlossaryDialog(QDialog):
         for entry in sorted(self._entries, key=lambda e: (-e.count, e.source)):
             self._insert_row(entry)
         self.table.setSortingEnabled(True)
+        self._apply_filter()
         self._refresh_header()
+
+    def _row_kind(self, row: int) -> str:
+        item = self.table.item(row, _COL_KIND)
+        kind = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+        return kind or KIND_PERSON
+
+    def _apply_filter(self) -> None:
+        wanted = self.kind_filter.currentData() or ""
+        for row in range(self.table.rowCount()):
+            self.table.setRowHidden(row, bool(wanted) and self._row_kind(row) != wanted)
 
     def _insert_row(self, entry: NameEntry) -> None:
         row = self.table.rowCount()
@@ -214,6 +280,10 @@ class NameGlossaryDialog(QDialog):
         count.setFlags(count.flags() & ~Qt.ItemFlag.ItemIsEditable)
         self.table.setItem(row, _COL_COUNT, count)
 
+        kind = QTableWidgetItem(_KIND_LABELS.get(entry.kind, _KIND_LABELS[KIND_PERSON]))
+        kind.setData(Qt.ItemDataRole.UserRole, entry.kind)
+        self.table.setItem(row, _COL_KIND, kind)
+
     def _refresh_header(self) -> None:
         if not self._entries:
             self.header.setText(
@@ -221,11 +291,17 @@ class NameGlossaryDialog(QDialog):
             )
             return
         used = sum(1 for e in self._entries if e.enabled and e.reading)
+        by_kind = {
+            label: sum(1 for e in self._entries if e.kind == kind)
+            for kind, label in _KIND_LABELS.items()
+        }
+        breakdown = ", ".join(f"{n} {label.lower()}" for label, n in by_kind.items() if n)
         text = (
-            f"{len(self._entries)} tên, {used} tên đang được dùng khi dịch. "
-            "Sửa cột “Cách viết” để ghim cách viết bạn muốn — lần dò sau sẽ không ghi đè."
+            f"{len(self._entries)} tên ({breakdown}), {used} tên đang được dùng khi dịch. "
+            "Sửa cột “Cách viết” để ghim cách viết bạn muốn — lần dò sau sẽ không ghi đè. "
+            "Địa danh / vật phẩm không có đuôi quen (豌豆射手) phải tự thêm."
         )
-        share = foreign_share({e.source: e.count for e in self._entries})
+        share = foreign_share({e.source: e.count for e in person_entries(self._entries)})
         if not self._latin_on() and share >= SUGGEST_SHARE:
             text += (
                 f"\n💡 Truyện này có vẻ bối cảnh phương Tây ({share:.0%} số lần gặp tên là "
@@ -270,6 +346,8 @@ class NameGlossaryDialog(QDialog):
                     count=stored.count if stored else 0,
                     origin=stored.origin if stored else ORIGIN_MANUAL,
                     latin=stored.latin if stored else "",
+                    kind=self._row_kind(row),
+                    ai=stored.ai if stored else "",
                 )
             )
         return out
@@ -294,7 +372,9 @@ class NameGlossaryDialog(QDialog):
                 # A transliteration typed in Latin mode wants a Latin name, which only the
                 # user (or "Đề xuất tên Latin") can supply — a Hán-Việt pre-fill would be wrong.
                 if not (self._latin_on() and looks_transliterated(source)):
-                    reading_item.setText(to_hanviet(source) or "")
+                    # Only a person's first character takes the surname reading.
+                    person = self._row_kind(item.row()) == KIND_PERSON
+                    reading_item.setText(to_hanviet(source, as_name=person) or "")
             occurrences = sum(
                 (c.content or "").count(source) for c in self.project.chapters()
             )
@@ -341,6 +421,7 @@ class NameGlossaryDialog(QDialog):
         self._entries = merge_detected(
             self._rows(), [(e.source, e.auto, e.count) for e in detected],
             latin_mode=self._latin_on(),
+            kinds={e.source: e.kind for e in detected},
         )
         self._reload_table()
 
@@ -401,6 +482,67 @@ class NameGlossaryDialog(QDialog):
             + (f" ({missing} tên AI không chắc — điền tay nếu cần)" if missing else "")
             + ". Kiểm tra cột “Cách viết” rồi bấm Lưu."
         )
+
+    # ------------------------------------------------------------------ terms (feature 121)
+
+    def _western(self) -> bool:
+        share = foreign_share({e.source: e.count for e in person_entries(self._rows())})
+        return share >= SUGGEST_SHARE
+
+    def _ask_terms(self) -> None:
+        if self._terms_worker is not None and self._terms_worker.isRunning():
+            return
+        todo = term_candidates(self._rows())
+        if not todo:
+            QMessageBox.information(
+                self, "Đề xuất tên địa danh/vật phẩm",
+                "Không có địa danh / vật phẩm nào cần đề xuất (đã có đề xuất, đã sửa tay, hoặc "
+                "đang tắt).",
+            )
+            return
+        if not self._engine or self.config is None:
+            QMessageBox.information(
+                self, "Đề xuất tên địa danh/vật phẩm", "Hãy chọn một engine AI ở tab Dịch trước."
+            )
+            return
+        corpus = "\n".join(c.content for c in self.project.chapters() if c.content)
+        items = [(e.source, e.auto, context_snippet(corpus, e.source)) for e in todo]
+        self._terms_asked = [e.source for e in todo]
+        self._terms_auto = {e.source: e.auto for e in todo}
+        self._terms_western = self._western()
+        engine = self._engine
+        self._terms_worker = CompletionWorker(
+            engine,
+            build_terms_prompt(items, western=self._terms_western),
+            api_key=self.config.claude_api_key,
+            model=self.config.model_for_engine(engine),
+            cli_command=self.config.cli_command_for(engine),
+            base_url=self.config.lmstudio_url if engine == "lmstudio" else "",
+            parent=self,
+        )
+        self._terms_worker.finished_ok.connect(self._on_terms_reply)
+        self._terms_worker.failed.connect(self._on_terms_failed)
+        self.terms_button.setEnabled(False)
+        self.header.setText(f"Đang hỏi AI cách viết cho {len(items)} địa danh/vật phẩm…")
+        self._terms_worker.start()
+
+    def _on_terms_reply(self, reply: str) -> None:
+        self.terms_button.setEnabled(True)
+        renderings, rejected = parse_terms_reply(
+            reply, self._terms_asked, self._terms_auto, western=self._terms_western,
+        )
+        self._entries = set_terms(self._rows(), renderings, rejected)
+        self._reload_table()
+        self.header.setText(
+            self.header.text()
+            + f"\n✨ Đã nhận {len(renderings)} cách viết, bỏ {len(rejected)} mục không phải "
+            "tên riêng. Kiểm tra rồi bấm Lưu."
+        )
+
+    def _on_terms_failed(self, message: str) -> None:
+        self.terms_button.setEnabled(True)
+        self._refresh_header()
+        QMessageBox.warning(self, "Đề xuất tên địa danh/vật phẩm", message)
 
     def _on_latin_failed(self, message: str) -> None:
         self.latin_button.setEnabled(self._latin_on())
@@ -504,18 +646,20 @@ class NameGlossaryDialog(QDialog):
         if worker is not None and worker.isRunning():
             worker.wait(5000)
         self._scan_worker = None
-        latin = self._latin_worker
-        self._latin_worker = None
-        if latin is not None and latin.isRunning():
+        for attr in ("_latin_worker", "_terms_worker"):
+            ai = getattr(self, attr)
+            setattr(self, attr, None)
+            if ai is None or not ai.isRunning():
+                continue
             # Still inside an engine call: let it finish on its own, talking to nobody.
-            for signal in (latin.finished_ok, latin.failed):
+            for signal in (ai.finished_ok, ai.failed):
                 try:
                     signal.disconnect()
                 except (RuntimeError, TypeError):
                     pass
-            latin.setParent(None)
-            _DETACHED.add(latin)
-            latin.finished.connect(lambda w=latin: _DETACHED.discard(w))
+            ai.setParent(None)
+            _DETACHED.add(ai)
+            ai.finished.connect(lambda w=ai: _DETACHED.discard(w))
 
     def reject(self) -> None:
         self.shutdown()

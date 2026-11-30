@@ -219,10 +219,10 @@ class TranslateTab(QWidget):
             "Thay thế hàng loạt trong bản dịch/bản gốc (ví dụ: sửa một tên nhân vật)."
         )
         self.find_replace_button.clicked.connect(self._open_find_replace)
-        self.names_button = QPushButton("👤 Tên nhân vật")
+        self.names_button = QPushButton("👤 Tên riêng")
         self.names_button.setToolTip(
-            "Xem và sửa cách viết tên nhân vật. Tên trong danh sách được thay sẵn trước "
-            "khi gửi cho AI, nên mọi chương đều viết giống nhau."
+            "Xem và sửa cách viết tên nhân vật, địa danh, môn phái, vật phẩm. Tên trong danh "
+            "sách được thay sẵn trước khi gửi cho AI, nên mọi chương đều viết giống nhau."
         )
         self.names_button.clicked.connect(self._open_names)
         self.address_button = QPushButton("🗣 Xưng hô")
@@ -1131,7 +1131,7 @@ class TranslateTab(QWidget):
         The profile is learned from the whole novel, as the scan learns it, and handed to
         the worker afterwards so the edits applied are exactly the ones reviewed.
         """
-        from noveltrans.name_glossary import applied_glossary, read_names
+        from noveltrans.name_glossary import person_readings, read_names
         from noveltrans.translators.qc import build_name_profile, propose_name_fixes
 
         chapters = self.project.chapters()
@@ -1141,7 +1141,7 @@ class TranslateTab(QWidget):
         try:
             profile = build_name_profile(
                 (c.translated for c in chapters if c.translated),
-                applied_glossary(read_names(self.project.path)).values(),
+                person_readings(read_names(self.project.path)).values(),
             )
             wanted = set(indices)
             texts = [
