@@ -23,6 +23,41 @@ def test_novel_info_labels_are_selectable(qapp, label_name):
     assert flags & Qt.TextInteractionFlag.TextSelectableByMouse
 
 
+QWIDGETSIZE_MAX = (1 << 24) - 1
+
+
+def test_description_scrolls_instead_of_being_clipped(qapp):
+    # A long description used to be cut off by a height cap on the label itself; the
+    # overflow must now be reachable by scrolling.
+    tab = ScrapeTab(AppConfig())
+    tab.resize(800, 600)
+    tab.desc_label.setText("很長的簡介。" * 400)
+    tab.show()
+    qapp.processEvents()
+    assert tab.desc_scroll.widget() is tab.desc_label
+    assert tab.desc_label.maximumHeight() == QWIDGETSIZE_MAX
+    assert tab.desc_scroll.verticalScrollBar().maximum() > 0
+    tab.close()
+
+
+def test_description_box_does_not_grow_with_the_text(qapp):
+    # The cap moved to the scroll area, so the chapter table keeps its room.
+    tab = ScrapeTab(AppConfig())
+    assert tab.desc_scroll.maximumHeight() == 90
+
+
+def test_description_never_scrolls_sideways(qapp):
+    tab = ScrapeTab(AppConfig())
+    assert (
+        tab.desc_scroll.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+    )
+
+
+@pytest.mark.parametrize("label_name", ["title_label", "author_label", "desc_label"])
+def test_long_novel_info_wraps(qapp, label_name):
+    assert getattr(ScrapeTab(AppConfig()), label_name).wordWrap()
+
+
 def _tab_with_project(qapp, library_dir, n=5) -> ScrapeTab:
     config = AppConfig()
     config.library_dir = library_dir
