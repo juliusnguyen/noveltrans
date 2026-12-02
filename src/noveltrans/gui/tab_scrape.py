@@ -9,6 +9,7 @@ from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QFormLayout,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -19,6 +20,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QInputDialog,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QTableView,
     QVBoxLayout,
@@ -133,9 +135,26 @@ class ScrapeTab(QWidget):
         self.title_label = QLabel("—")
         self.author_label = QLabel("—")
         self.count_label = QLabel("—")
+        # Long names wrap instead of widening the whole tab.
+        self.title_label.setWordWrap(True)
+        self.author_label.setWordWrap(True)
         self.desc_label = QLabel("—")
         self.desc_label.setWordWrap(True)
-        self.desc_label.setMaximumHeight(90)
+        self.desc_label.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+        # The description used to be a height-capped label, so anything past ~5 lines was
+        # simply cut off. The cap now lives on a scroll area instead: the box stays the same
+        # height (the chapter table keeps its room) and the overflow scrolls.
+        self.desc_scroll = QScrollArea()
+        self.desc_scroll.setWidget(self.desc_label)
+        self.desc_scroll.setWidgetResizable(True)  # label tracks the width, so it wraps
+        self.desc_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.desc_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.desc_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.desc_scroll.setMaximumHeight(90)
+        # Transparent, so the row still reads as a plain form value.
+        self.desc_scroll.setStyleSheet("QScrollArea { background: transparent; }")
+        self.desc_scroll.viewport().setAutoFillBackground(False)
+        self.desc_label.setAutoFillBackground(False)
         # Let the user select/copy the title, author and description (e.g. for a video
         # title/description). QLabels aren't selectable by default.
         _selectable = (
@@ -160,7 +179,7 @@ class ScrapeTab(QWidget):
         meta_form.addRow("Tên truyện:", title_row)
         meta_form.addRow("Tác giả:", self.author_label)
         meta_form.addRow("Số chương:", self.count_label)
-        meta_form.addRow("Mô tả:", self.desc_label)
+        meta_form.addRow("Mô tả:", self.desc_scroll)
 
         # --- chapter table
         self.model = ChapterTableModel(self)
