@@ -37,6 +37,8 @@ _TEXT_BLOCK_TYPES = {"paragraph", "heading"}
 class GiatocvuongtaiAdapter(SiteAdapter):
     name = "giatocvuongtai"
     display_name = "Gia Tộc Vương Tài (giatocvuongtai.com)"
+    home_url = "https://giatocvuongtai.com/"
+    site_lang = "vi"
     # Match the story landing URL (with/without trailing slash or query). Reader URLs
     # (/reader/?storyId=…) carry no slug, so they're intentionally not matched.
     url_patterns = [r"giatocvuongtai\.com/stories/[a-z0-9-]+"]

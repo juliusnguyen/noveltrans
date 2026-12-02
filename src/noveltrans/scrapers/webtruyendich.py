@@ -296,6 +296,9 @@ class WebtruyendichAdapter(SiteAdapter):
 
     name = "webtruyendich"
     display_name = "Web Truyện Dịch (webtruyendich.com)"
+    home_url = "https://webtruyendich.com/"
+    site_lang = "vi"
+    site_note = "Có kiểm tra Cloudflare — app tự mở Chrome khi tải"
     url_patterns = [r"webtruyendich\.com/truyen/[a-z0-9-]+"]
 
     content_is_translated = True

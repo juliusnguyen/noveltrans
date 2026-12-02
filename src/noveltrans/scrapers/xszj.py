@@ -283,6 +283,8 @@ def parse_chapter(markup: str, title: str, url: str) -> str:
 class XszjAdapter(SiteAdapter):
     name = "xszj"
     display_name = "小说之家 (xszj.org)"
+    home_url = "https://xszj.org/"
+    site_lang = "zh"
     url_patterns = [r"xszj\.org/b/\d+"]
     content_is_translated = False
 

@@ -166,6 +166,12 @@ class SiteAdapter(ABC):
     name: str = ""  # short id, e.g. "ixdzs"
     display_name: str = ""  # human label shown in the GUI
     url_patterns: list[str] = []  # regexes matched against novel URLs
+    # Shown in the "Trang được hỗ trợ" panel (tab 1): where the user goes to browse for a
+    # novel, which group it is listed under ("zh" | "vi"), and an optional one-line caveat
+    # for the tooltip (needs a cookie, opens Chrome for Cloudflare, …).
+    home_url: str = ""
+    site_lang: str = "zh"
+    site_note: str = ""
 
     # Most sites serve original-language text that NovelTrans translates later. A
     # few (e.g. webtruyendich) serve an already-finished translation — for those,

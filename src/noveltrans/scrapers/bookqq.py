@@ -430,6 +430,9 @@ def parse_chapter(markup: str, title: str, url: str, *, entry: dict | None = Non
 class BookqqAdapter(SiteAdapter):
     name = "bookqq"
     display_name = "QQ阅读 (book.qq.com)"
+    home_url = "https://book.qq.com/"
+    site_lang = "zh"
+    site_note = "Truyện thường có chương trả phí"
     url_patterns = [r"book\.qq\.com/book-(?:detail|read)/\d+"]
     # Chinese source: fetch_chapter returns the original, tab 2 translates it. Flipping
     # this would land Chinese in `translated` and mark chapters already-translated, so the

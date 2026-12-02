@@ -243,6 +243,8 @@ def parse_chapter(markup: str, title: str, url: str) -> str:
 class Sto9Adapter(SiteAdapter):
     name = "sto9"
     display_name = "思兔閱讀 (sto9.com)"
+    home_url = "https://sto9.com/"
+    site_lang = "zh"
     # Host-anchored on purpose: a bare `/txt/\d+/\d+` would also match 69shuba's chapter
     # URLs, and whichever adapter imports first would silently steal them. The first
     # pattern covers both book forms — `matches()` uses re.search, and `/book/13908.html`

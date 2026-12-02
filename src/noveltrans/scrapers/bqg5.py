@@ -365,6 +365,8 @@ def parse_chapter(markup: str, title: str, url: str) -> str:
 class Bqg5Adapter(SiteAdapter):
     name = "bqg5"
     display_name = "笔趣阁 (bqg5.com)"
+    home_url = "https://m.bqg5.com/"
+    site_lang = "zh"
     # One pattern covers www., m. and the bare host. The `\d+_\d+` id shape is what keeps
     # the category pages (/xuanhuanxiaoshuo/), /map/ and /paihangbang/ out, and the host
     # anchor is what stops it stealing a neighbour's chapter URLs — ADAPTERS is

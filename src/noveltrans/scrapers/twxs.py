@@ -244,6 +244,9 @@ class TwxsAdapter(SiteAdapter):
 
     name = "twxs"
     display_name = "繁體小說 (twxs.com.tw)"
+    home_url = "https://www.twxs.com.tw/"
+    site_lang = "zh"
+    site_note = "Có kiểm tra Cloudflare — app tự mở Chrome khi tải"
     # Host- and slug-prefix-anchored, escaped dots: first match wins in ADAPTERS, so a loose
     # pattern steals other sites' URLs. Covers www/m/amp/bare host, index and chapter pages.
     url_patterns = [rf"twxs\.com\.tw/{_SLUG_CHARS}"]

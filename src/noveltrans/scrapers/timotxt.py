@@ -424,6 +424,8 @@ def parse_chapter(markup: str, title: str, url: str) -> str:
 class TimotxtAdapter(SiteAdapter):
     name = "timotxt"
     display_name = "提莫小說 (timotxt.com)"
+    home_url = "https://www.timotxt.com/"
+    site_lang = "zh"
     # Host-anchored on purpose. A bare chapter pattern would collide with several other
     # adapters' chapter URLs and whichever imported first would silently steal them — the
     # same hazard sto9.py and twkan.py both document. The trailing guard keeps the image

@@ -167,6 +167,9 @@ class Shuba69Adapter(SiteAdapter):
 
     name = "69shuba"
     display_name = "69书吧 (69shuba.com)"
+    home_url = "https://www.69shuba.com/"
+    site_lang = "zh"
+    site_note = "Có kiểm tra Cloudflare — app tự mở Chrome khi tải"
     # Matches both /book/59024.htm and /book/59024/ — `matches()` uses re.search.
     # Only www.69shuba.com has actually been read past the challenge; .cx is the same
     # operator's known mirror (worst case there is a clean ScrapeError).

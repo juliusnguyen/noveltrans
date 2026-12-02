@@ -35,6 +35,7 @@ from noveltrans.gui.keep_awake import track_worker
 from noveltrans.gui.local_novel_dialog import AddChaptersDialog, LocalNovelDialog
 from noveltrans.gui.notify import clear_dock_badge, request_attention, set_dock_badge
 from noveltrans.gui.rename_novel import rename_novel
+from noveltrans.gui.supported_sites import SupportedSitesPanel
 from noveltrans.gui.widgets import (
     PauseButton,
     CellEditorDelegate,
@@ -170,9 +171,13 @@ class ScrapeTab(QWidget):
         self.rename_button.setToolTip("Đổi tên truyện (tên hiển thị ở mọi nơi)")
         self.rename_button.setEnabled(False)
         self.rename_button.clicked.connect(self._rename_novel)
-        title_row = QHBoxLayout()
-        title_row.addWidget(self.title_label, stretch=1)
-        title_row.addWidget(self.rename_button)
+        # A container WIDGET, not a bare layout: QFormLayout does not propagate
+        # height-for-width from a nested layout, so a wrapped title was clipped to one line.
+        title_row = QWidget()
+        title_layout = QHBoxLayout(title_row)
+        title_layout.setContentsMargins(0, 0, 0, 0)
+        title_layout.addWidget(self.title_label, stretch=1)
+        title_layout.addWidget(self.rename_button, alignment=Qt.AlignmentFlag.AlignTop)
 
         meta_box = QGroupBox("Thông tin truyện")
         meta_form = QFormLayout(meta_box)
@@ -270,7 +275,14 @@ class ScrapeTab(QWidget):
         layout = QVBoxLayout(self)
         layout.addLayout(recent_row)
         layout.addLayout(url_row)
-        layout.addWidget(meta_box)
+        # Supported sites sit beside the info box: tab 1 is where a URL gets pasted, so this
+        # is where the user wonders which sites work.
+        self.meta_box = meta_box
+        self.sites_panel = SupportedSitesPanel()
+        info_row = QHBoxLayout()
+        info_row.addWidget(meta_box, stretch=1)
+        info_row.addWidget(self.sites_panel)
+        layout.addLayout(info_row)
         layout.addWidget(self.table, stretch=1)
         layout.addLayout(download_row)
         layout.addLayout(range_row)

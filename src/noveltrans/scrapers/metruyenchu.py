@@ -56,6 +56,8 @@ def _clean(text: str) -> str:
 class MetruyenchuAdapter(SiteAdapter):
     name = "metruyenchu"
     display_name = "MeTruyenChu (metruyenchu.com.vn)"
+    home_url = "https://metruyenchu.com.vn/"
+    site_lang = "vi"
     url_patterns = [r"metruyenchu\.com\.vn/[a-z0-9-]+"]
 
     content_is_translated = False
