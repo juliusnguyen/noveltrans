@@ -36,6 +36,7 @@ def _import_adapters() -> None:
         timotxt,
         ttks,
         twkan,
+        twxs,
         webtruyendich,
         xbanxia,
         xszj,
