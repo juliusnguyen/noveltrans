@@ -484,6 +484,9 @@ class TtksAdapter(SiteAdapter):
 
     name = "ttks"
     display_name = "天天看小說 (ttks.tw)"
+    home_url = "https://ttks.tw/"
+    site_lang = "zh"
+    site_note = "Có kiểm tra Cloudflare — app tự mở Chrome khi tải"
     # Host-anchored AND path-anchored on purpose. `ADAPTERS` is ordered by import and first
     # match wins, so a loose pattern steals another site's URLs silently and
     # order-dependently. The escaped dot matters too: an unescaped `ttks.tw` also matches

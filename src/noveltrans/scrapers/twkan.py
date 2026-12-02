@@ -342,6 +342,9 @@ class TwkanAdapter(SiteAdapter):
 
     name = "twkan"
     display_name = "台灣小說網 (twkan.com)"
+    home_url = "https://twkan.com/"
+    site_lang = "zh"
+    site_note = "Có kiểm tra Cloudflare — app tự mở Chrome khi tải"
     # Host-anchored on purpose: a bare `/txt/\d+/\d+` would also match sto9's and
     # 69shuba's chapter URLs, and `ADAPTERS` is ordered by import — first match wins, so
     # the theft would be silent and order-dependent. The first pattern covers both book

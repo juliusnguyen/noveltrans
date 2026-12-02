@@ -52,6 +52,8 @@ menu/khay hệ thống thì ✕ vẫn thoát như cũ và icon Dock (macOS) khô
 
 ## Trang web được hỗ trợ
 
+Danh sách này cũng có ngay trong app: panel **Trang được hỗ trợ** bên phải khung *Thông tin truyện* (tab 1). Bấm vào một trang để mở trang chủ trong trình duyệt, tìm truyện rồi dán link về ô Quét. Chuột phải có *Sao chép link*, rê chuột để xem ghi chú (cần cookie, có Cloudflare…).
+
 Nguồn tiếng Trung (tải về rồi dịch ở tab 2):
 
 | Site | URL mẫu |

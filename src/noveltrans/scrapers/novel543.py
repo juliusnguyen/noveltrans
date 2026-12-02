@@ -428,6 +428,9 @@ class Novel543Adapter(SiteAdapter):
 
     name = "novel543"
     display_name = "小說543 (novel543.com)"
+    home_url = "https://www.novel543.com/"
+    site_lang = "zh"
+    site_note = "Có kiểm tra Cloudflare — app tự mở Chrome khi tải"
     # Host-anchored on purpose. A bare id pattern would collide with timotxt's URLs, which
     # have the identical `/<10-digit id>/` shape on a different host, and `ADAPTERS` is
     # ordered by import — first match wins, so the theft would be silent and order-dependent.

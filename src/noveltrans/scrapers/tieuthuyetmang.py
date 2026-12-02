@@ -568,6 +568,9 @@ def audio_gate_reason(markup: str) -> str:
 class TieuthuyetmangAdapter(SiteAdapter):
     name = "tieuthuyetmang"
     display_name = "Tiểu Thuyết Mạng (tieuthuyetmang.com)"
+    home_url = "https://tieuthuyetmang.com/"
+    site_lang = "vi"
+    site_note = "Chương trả phí cần cookie đăng nhập"
     # Matches the landing page and every /doc/N and /nghe/N under it. The `/truyen/`
     # prefix is required so category and author pages don't resolve here.
     url_patterns = [r"tieuthuyetmang\.com/truyen/[a-z0-9-]+"]

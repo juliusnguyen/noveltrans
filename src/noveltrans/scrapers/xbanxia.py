@@ -23,6 +23,8 @@ _COLONS = ":：︰"  # ASCII, fullwidth and presentation-form colons seen on the
 class XbanxiaAdapter(SiteAdapter):
     name = "xbanxia"
     display_name = "半夏小說 (xbanxia.cc)"
+    home_url = "https://www.xbanxia.cc/"
+    site_lang = "zh"
     url_patterns = [r"xbanxia\.(?:cc|com)/books/\d+"]
 
     SEL_TITLE = ".book-describe h1"

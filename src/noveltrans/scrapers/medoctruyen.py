@@ -47,6 +47,9 @@ _DAILY_LIMIT_NOTICE = "GIỚI HẠN ĐỌC TRONG NGÀY"  # hard 50-chapters/day 
 class MedoctruyenAdapter(SiteAdapter):
     name = "medoctruyen"
     display_name = "Mê Đọc Truyện (medoctruyen.vn)"
+    home_url = "https://medoctruyen.vn/"
+    site_lang = "vi"
+    site_note = "Cần dán cookie đăng nhập trong Cài đặt"
     url_patterns = [r"medoctruyen\.vn/[a-z0-9-]+"]
 
     SEL_ARTICLE = "article"

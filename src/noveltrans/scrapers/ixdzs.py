@@ -27,6 +27,8 @@ _CHALLENGE_RE = re.compile(r'token = "([^"]+)"')
 class IxdzsAdapter(SiteAdapter):
     name = "ixdzs"
     display_name = "爱下电子书 (ixdzs8.com)"
+    home_url = "https://ixdzs8.com/"
+    site_lang = "zh"
     url_patterns = [r"ixdzs\d*\.(?:com|tw)/read/\d+"]
 
     SEL_CONTENT = "article"
