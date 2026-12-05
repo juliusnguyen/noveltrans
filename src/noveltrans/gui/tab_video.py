@@ -3805,10 +3805,19 @@ class VideoTab(QWidget):
             font=family, bg_color=self.bg_color,
             photo_focus=self._video_settings["video_photo_focus"],
             photo_zoom=self._video_settings["video_photo_zoom"],
+            qr_overlay=self._qr_overlay(),
         )
         self._preview_worker.done.connect(self._on_preview_ready)
         self._preview_worker.failed.connect(self._on_preview_failed)
         self._preview_worker.start()
+
+    def _qr_overlay(self):
+        """The donation QR card from Settings, or None when it is not set up."""
+        from noveltrans.tts.video import load_qr_overlay
+
+        return load_qr_overlay(
+            self.config.video_qr_image, self.config.video_qr_bank, self.config.video_qr_account,
+        )
 
     def _build_preview_dialog(self) -> None:
         """Create the persistent, non-modal preview window with live controls: font, colour,
@@ -4285,6 +4294,7 @@ class VideoTab(QWidget):
             width=preset["width"], height=preset["height"], fps=preset["fps"],
             spin_vinyl=preset["spin_vinyl"], font=font_family, font_key=font_key,
             encoder=self.video_encoder.currentData(),
+            qr_overlay=self._qr_overlay(),
             thumb_font_key=self._video_settings["video_thumbnail_font"],
             thumb_title_pos=self._video_settings["video_thumbnail_title_pos"],
             thumb_part_pos=self._video_settings["video_thumbnail_part_pos"],

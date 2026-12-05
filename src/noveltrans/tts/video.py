@@ -30,7 +30,7 @@ import tempfile
 import time
 from collections.abc import Callable
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from importlib import resources
 from pathlib import Path
 
@@ -49,6 +49,7 @@ from noveltrans.tts.player_skin import (
     PlayerLayout,
     build_knob,
     build_player_skin,
+    build_qr_card,
     build_vinyl,
 )
 # The same greedy, metrics-based word wrap the cover art uses — one wrap for both, so a
@@ -70,6 +71,7 @@ from noveltrans.tts.merge import (  # noqa: F401
 
 FONT_NAME = "Noto Sans"  # the bundled TTF's internal family name (assets/NotoSans-Regular.ttf)
 VINYL_LABEL = "vinyl_label.png"  # bundled logo used as the record's centre label (assets/)
+QR_CARD_FONT = "Montserrat-Regular.ttf"  # bundled font for the bank name / account line
 # One vinyl revolution every N seconds. A real 33⅓rpm record spins ~1.8s/rev, which
 # strobes at video frame rates; a slower turn reads calmly as "playing".
 _VINYL_SPIN_SECONDS = 8.0
@@ -1077,9 +1079,45 @@ def _concat_audio(
         raise TtsError(f"ffmpeg trả lỗi (mã {enc.returncode}) khi ghép âm thanh: {detail}")
 
 
+@dataclass(frozen=True)
+class QrOverlay:
+    """A donation QR card shown beside the spinning logo on every video.
+
+    `image` is the QR code itself (any square-ish crop of it); `bank_name` and `account` are
+    printed under it. The card is baked once per render into the static skin.
+    """
+
+    image: Path
+    bank_name: str
+    account: str
+
+
+def load_qr_overlay(image: str, bank_name: str, account: str) -> QrOverlay | None:
+    """Build the QR overlay from the saved settings, or None when it is not set up.
+
+    None when no image path is saved or the file is gone — a stale path must not break every
+    render; the video simply goes out without the card.
+    """
+    image = (image or "").strip()
+    if not image or not Path(image).is_file():
+        return None
+    return QrOverlay(Path(image), (bank_name or "").strip(), (account or "").strip())
+
+
+def _bake_qr_card(overlay: QrOverlay, lay: PlayerLayout, font_dir: Path, tmp_dir: Path) -> Path:
+    """Render the QR card PNG at the exact box the layout reserved for it."""
+    return build_qr_card(
+        overlay.image, tmp_dir / "qr_card.png",
+        width=lay.qr_w, height=lay.qr_h,
+        bank_name=overlay.bank_name, account=overlay.account,
+        font_path=font_dir / QR_CARD_FONT,
+    )
+
+
 def _filtergraph(width: int, height: int, subs_path: Path, font_dir: Path,
                  total_seconds: float, spin_vinyl: bool = True,
-                 viz_audio: str = "1:a", show_bars: bool = True) -> str:
+                 viz_audio: str = "1:a", show_bars: bool = True,
+                 has_qr: bool = False) -> str:
     """Overlay the animated bits onto the pre-baked player artwork.
 
     Inputs: 0 = the static skin (`build_player_skin`: gradient, framed photo, empty
@@ -1098,8 +1136,10 @@ def _filtergraph(width: int, height: int, subs_path: Path, font_dir: Path,
       * the playhead knob (input 3) slid along the track, its x a linear function of
         `t / total` so it tracks real playback progress;
       * the burned-in ASS titles.
+    `has_qr` must match the skin: it positions the disc inside the QR-card row (the card
+    itself is static, baked into the skin, so it is not an input here).
     """
-    lay = PlayerLayout.of(width, height)
+    lay = PlayerLayout.of(width, height, has_qr=has_qr)
     subs = str(subs_path).replace("\\", "/").replace(":", r"\:")
     fonts = str(font_dir).replace("\\", "/").replace(":", r"\:")
     total = max(total_seconds, 0.001)  # guard the knob's t/total against a zero divide
@@ -1150,9 +1190,13 @@ def render_video(
     encoder: str = DEFAULT_VIDEO_ENCODER,
     photo_focus: tuple[float, float] = DEFAULT_PHOTO_FOCUS,
     photo_zoom: float = DEFAULT_PHOTO_ZOOM,
+    qr_overlay: QrOverlay | None = None,
     cancelled: Callable[[], bool] | None = None,
 ) -> Path:
     """Render `segments` into an MP4 at `out_path`; also write the YouTube description.
+
+    `qr_overlay`, when given, adds the donation QR card beside the logo disc (see
+    `QrOverlay`); `None` keeps the layout without it.
 
     The `image_path` is framed on the LEFT of a "music player" skin (pastel gradient); on
     the RIGHT: a spinning vinyl (its centre label is the bundled logo), the novel + chapter
@@ -1182,6 +1226,7 @@ def render_video(
     vinyl_file = tmp_dir / "vinyl.png"
     knob_file = tmp_dir / "knob.png"
     err_file = tmp_dir / "err.txt"
+    qr_file = tmp_dir / "qr_card.png"
 
     # Time the titles by the audio the video actually plays, not the (possibly 0/stale)
     # stored durations — otherwise the subtitle events collapse to zero length.
@@ -1205,9 +1250,11 @@ def render_video(
         )
         # Bake the three artwork layers once; ffmpeg loops each and animates them: the
         # static skin (backdrop), the vinyl disc (spun), and the playhead knob (slid).
-        lay = PlayerLayout.of(width, height, title_scale=title_scale)
+        has_qr = qr_overlay is not None
+        lay = PlayerLayout.of(width, height, title_scale=title_scale, has_qr=has_qr)
+        qr_card = _bake_qr_card(qr_overlay, lay, font_dir, tmp_dir) if has_qr else None
         build_player_skin(image_path, skin_file, width=width, height=height, bg_color=bg_color,
-                          photo_focus=photo_focus, photo_zoom=photo_zoom)
+                          photo_focus=photo_focus, photo_zoom=photo_zoom, qr_card=qr_card)
         build_vinyl(font_dir / VINYL_LABEL, vinyl_file, size=lay.vinyl_size)
         build_knob(knob_file, radius=lay.knob_r)
 
@@ -1238,7 +1285,7 @@ def render_video(
                 *viz_input,  # 4: same audio again, only to drive the bars
                 "-filter_complex", _filtergraph(width, height, subs_file, font_dir, total,
                                                 spin_vinyl, viz_audio="4:a",
-                                                show_bars=show_bars),
+                                                show_bars=show_bars, has_qr=has_qr),
                 "-map", "[v]", "-map", "1:a",
                 *video_encoder_args(enc), "-r", str(fps),
                 "-c:a", "copy", "-shortest", str(out_path),
@@ -1272,7 +1319,7 @@ def render_video(
         )
         return out_path
     finally:
-        for f in (subs_file, audio_file, skin_file, vinyl_file, knob_file, err_file):
+        for f in (subs_file, audio_file, skin_file, vinyl_file, knob_file, qr_file, err_file):
             f.unlink(missing_ok=True)
         tmp_dir.rmdir()
 
@@ -1300,6 +1347,7 @@ def render_preview_frame(
     bg_color: tuple[int, int, int] | None = None,
     photo_focus: tuple[float, float] = DEFAULT_PHOTO_FOCUS,
     photo_zoom: float = DEFAULT_PHOTO_ZOOM,
+    qr_overlay: QrOverlay | None = None,
     cancelled: Callable[[], bool] | None = None,
 ) -> Path:
     """Render ONE still PNG of the music-player video — a fast preview, no encode/audio.
@@ -1318,11 +1366,14 @@ def render_preview_frame(
     skin_file = tmp_dir / "skin.png"
     vinyl_file = tmp_dir / "vinyl.png"
     knob_file = tmp_dir / "knob.png"
+    qr_file = tmp_dir / "qr_card.png"
     err_file = tmp_dir / "err.txt"
     deadline = time.monotonic() + 120
 
     try:
-        lay = PlayerLayout.of(width, height, title_scale=title_scale)
+        has_qr = qr_overlay is not None
+        lay = PlayerLayout.of(width, height, title_scale=title_scale, has_qr=has_qr)
+        qr_card = _bake_qr_card(qr_overlay, lay, font_dir, tmp_dir) if has_qr else None
         # One synthetic chapter spanning the whole preview so both titles show at grab time.
         sample = [MergeSegment(path="", seconds=_PREVIEW_TOTAL, title=sample_chapter_title)]
         subs_file.write_text(
@@ -1333,7 +1384,7 @@ def render_preview_frame(
             encoding="utf-8",
         )
         build_player_skin(image_path, skin_file, width=width, height=height, bg_color=bg_color,
-                          photo_focus=photo_focus, photo_zoom=photo_zoom)
+                          photo_focus=photo_focus, photo_zoom=photo_zoom, qr_card=qr_card)
         build_vinyl(font_dir / VINYL_LABEL, vinyl_file, size=lay.vinyl_size)
         build_knob(knob_file, radius=lay.knob_r)
 
@@ -1346,13 +1397,13 @@ def render_preview_frame(
              "-loop", "1", "-i", str(knob_file),
              "-filter_complex",
              _filtergraph(width, height, subs_file, font_dir, _PREVIEW_TOTAL, spin_vinyl,
-                          show_bars=show_bars),
+                          show_bars=show_bars, has_qr=has_qr),
              "-map", "[v]", "-ss", str(_PREVIEW_GRAB_T), "-frames:v", "1", "-update", "1",
              str(out_png)],
             err_file, cancelled, deadline, "tạo ảnh xem trước",
         )
         return out_png
     finally:
-        for f in (subs_file, skin_file, vinyl_file, knob_file, err_file):
+        for f in (subs_file, skin_file, vinyl_file, knob_file, qr_file, err_file):
             f.unlink(missing_ok=True)
         tmp_dir.rmdir()

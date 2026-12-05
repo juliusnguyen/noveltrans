@@ -450,6 +450,24 @@ class SettingsDialog(QDialog):
         onedrive_hint.setWordWrap(True)
         form.addRow("", onedrive_hint)
 
+        # Video: a donation QR card drawn beside the logo on every rendered video.
+        self.qr_image_edit = QLineEdit(config.video_qr_image)
+        self.qr_image_edit.setPlaceholderText("Chưa đặt — video không có mã QR")
+        qr_browse = QPushButton("Chọn…")
+        qr_browse.clicked.connect(self._browse_qr_image)
+        qr_row = QHBoxLayout()
+        qr_row.addWidget(self.qr_image_edit, stretch=1)
+        qr_row.addWidget(qr_browse)
+        form.addRow("Ảnh mã QR (video):", qr_row)
+
+        self.qr_bank_edit = QLineEdit(config.video_qr_bank)
+        self.qr_bank_edit.setPlaceholderText("VD: TECHCOMBANK")
+        form.addRow("Tên ngân hàng (video):", self.qr_bank_edit)
+
+        self.qr_account_edit = QLineEdit(config.video_qr_account)
+        self.qr_account_edit.setPlaceholderText("Số tài khoản")
+        form.addRow("Số tài khoản (video):", self.qr_account_edit)
+
         # Vertical is the default: a tab label is now a novel's full name, which needs
         # far more width than a horizontal strip can give each tab once several are open.
         self.vertical_tabs_check = QCheckBox("Xếp tab truyện thành cột dọc bên trái")
@@ -892,6 +910,14 @@ class SettingsDialog(QDialog):
         if chosen:
             self.onedrive_root_edit.setText(chosen)
 
+    def _browse_qr_image(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Chọn ảnh mã QR", self.qr_image_edit.text(),
+            "Ảnh (*.png *.jpg *.jpeg *.webp)",
+        )
+        if path:
+            self.qr_image_edit.setText(path)
+
     def _browse_library(self) -> None:
         path = QFileDialog.getExistingDirectory(
             self, "Chọn thư mục thư viện", self.library_edit.currentText()
@@ -916,6 +942,9 @@ class SettingsDialog(QDialog):
         )
 
     def accept(self) -> None:
+        self.config.video_qr_image = self.qr_image_edit.text().strip()
+        self.config.video_qr_bank = self.qr_bank_edit.text().strip()
+        self.config.video_qr_account = self.qr_account_edit.text().strip()
         self.config.library_dir = self.library_edit.currentText()
         self.config.request_delay = self.delay_spin.value()
         self.config.translate_workers = self.translate_workers_spin.value()

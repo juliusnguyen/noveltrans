@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
 
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 _ACCENT = (216, 130, 224)  # the pink-purple used for the playhead + progress fill
 _DISC = (24, 22, 30)       # vinyl body
@@ -53,6 +53,15 @@ class PlayerLayout:
     vinyl_x: int
     vinyl_y: int
     vinyl_size: int
+    # QR card (channel donation QR + bank line) beside the disc. When `has_qr` is False the
+    # qr_* fields are zero and the disc sits where it always did. When True, the disc and
+    # the card form one row centred on the novel-title axis (`title_cx`).
+    has_qr: bool
+    title_cx: int
+    qr_x: int
+    qr_y: int
+    qr_w: int
+    qr_h: int
     # visualizer bars — right column, where the old progress bar sat
     bars_x: int
     bars_y: int
@@ -92,12 +101,32 @@ class PlayerLayout:
         return max(0, bottom - self.chapter_margin_v - self.title_gap)
 
     @classmethod
-    def of(cls, width: int, height: int, *, title_scale: float = 1.0) -> PlayerLayout:
+    def of(cls, width: int, height: int, *, title_scale: float = 1.0,
+           has_qr: bool = False) -> PlayerLayout:
         """`title_scale` resizes only the novel-title (album) line — see `video.fit_title`
         for why: a long title still shrinks to fit, but a user who finds that shrunk size
-        too small can raise the base it shrinks from instead."""
+        too small can raise the base it shrinks from instead.
+
+        `has_qr` reserves the QR card beside the disc and centres the pair on the title
+        axis (the centre of the right column, where the "now playing" text is centred)."""
         vinyl_r = round(height * 0.139)
         knob_r = max(6, round(height * 0.012))
+        text_margin_l = round(width * 0.589)
+        text_margin_r = round(width * 0.104)
+        title_cx = (text_margin_l + width - text_margin_r) // 2
+        vinyl_size = vinyl_r * 2
+        vinyl_y = round(height * 0.231) - vinyl_r
+        if has_qr:
+            qr_gap = round(width * 0.031)
+            qr_w = round(width * 0.131)
+            group_left = title_cx - (vinyl_size + qr_gap + qr_w) // 2
+            vinyl_x = group_left
+            qr_x = group_left + vinyl_size + qr_gap
+            qr_y = vinyl_y
+            qr_h = vinyl_size  # card spans exactly the disc's height, so the pair is level
+        else:
+            vinyl_x = round(width * 0.740) - vinyl_r
+            qr_x = qr_y = qr_w = qr_h = 0
         return cls(
             width=width,
             height=height,
@@ -106,9 +135,15 @@ class PlayerLayout:
             photo_w=round(width * 0.432),
             photo_h=round(height * 0.593),
             photo_radius=round(width * 0.019),
-            vinyl_x=round(width * 0.740) - vinyl_r,
-            vinyl_y=round(height * 0.231) - vinyl_r,
-            vinyl_size=vinyl_r * 2,
+            vinyl_x=vinyl_x,
+            vinyl_y=vinyl_y,
+            vinyl_size=vinyl_size,
+            has_qr=has_qr,
+            title_cx=title_cx,
+            qr_x=qr_x,
+            qr_y=qr_y,
+            qr_w=qr_w,
+            qr_h=qr_h,
             bars_x=round(width * 0.589),
             # The bars sit just above the progress track (they used to float mid-column,
             # leaving a dead strip between them and the track while the title block above
@@ -123,8 +158,8 @@ class PlayerLayout:
             track_thickness=max(3, round(height * 0.005)),
             knob_r=knob_r,
             knob_half=knob_r + _KNOB_PAD,
-            text_margin_l=round(width * 0.589),
-            text_margin_r=round(width * 0.104),
+            text_margin_l=text_margin_l,
+            text_margin_r=text_margin_r,
             # The title block sits between the vinyl (ends at 37% of the height) and the
             # bars above. It used to start at 43.5%, which left a one-line gap under the
             # disc and only ~7% of the height for the chapter title — a title that wrapped
@@ -321,11 +356,15 @@ def build_player_skin(
     image_path: Path, out_path: Path, *, width: int, height: int,
     bg_color: tuple[int, int, int] | None = None,
     photo_focus=DEFAULT_PHOTO_FOCUS, photo_zoom: float = DEFAULT_PHOTO_ZOOM,
+    qr_card: Path | None = None,
 ) -> Path:
     """Render the static backdrop (gradient + framed photo + empty progress track).
 
     Returns `out_path`. The spinning vinyl, the bars, the sliding playhead, and the titles
     are NOT drawn here — ffmpeg overlays those so they animate over this still.
+
+    `qr_card`, when given, is a PNG already sized to `PlayerLayout.qr_w` × `qr_h` (see
+    `build_qr_card`); it is static, so it is baked here with its shadow, beside the disc.
 
     `bg_color` (r, g, b) replaces the default pastel gradient with one derived from that hue
     (a light-to-slightly-darker vertical gradient plus soft tinted glows); `None` keeps the
@@ -334,7 +373,7 @@ def build_player_skin(
     `photo_focus` / `photo_zoom` frame the background image inside the small photo box
     (see `cover_crop`); the defaults are the centre crop every render used before.
     """
-    lay = PlayerLayout.of(width, height)
+    lay = PlayerLayout.of(width, height, has_qr=qr_card is not None)
     W, H = width, height
 
     if bg_color is None:
@@ -387,6 +426,15 @@ def build_player_skin(
         radius=t, fill=(255, 255, 255, 170),
     )
 
+    # QR donation card, beside the disc (its shadow matches the photo frame's)
+    if qr_card is not None:
+        card_box = (lay.qr_x, lay.qr_y, lay.qr_w, lay.qr_h)
+        _drop_shadow(bg, card_box, radius=round(lay.qr_w * 0.095), blur=round(H * 0.035), alpha=90)
+        card = Image.open(qr_card).convert("RGBA")
+        if card.size != (lay.qr_w, lay.qr_h):
+            card = card.resize((lay.qr_w, lay.qr_h), Image.LANCZOS)
+        bg.alpha_composite(card, (lay.qr_x, lay.qr_y))
+
     bg.convert("RGB").save(out_path)
     return out_path
 
@@ -421,6 +469,56 @@ def build_vinyl(logo_path: Path, out_path: Path, *, size: int) -> Path:
     d.ellipse((r - spindle, r - spindle, r + spindle, r + spindle), fill=(240, 240, 245, 255))
 
     disc.save(out_path)
+    return out_path
+
+
+def build_qr_card(qr_path: Path, out_path: Path, *, width: int, height: int,
+                  bank_name: str, account: str, font_path: Path) -> Path:
+    """Render the donation card beside the disc: a white rounded tile holding the QR code,
+    a hairline divider, then the bank name and account number underneath.
+
+    `width` × `height` is the exact box the card occupies (`PlayerLayout.qr_w/qr_h`), so the
+    caller can paste it at the layout position without resizing. Every measure scales with
+    `height` so the card reads the same at any output size. The card is transparent outside
+    its rounded corners; the drop shadow is added by `build_player_skin`, not here.
+    """
+    pad = round(height * 0.047)
+    radius = round(height * 0.08)
+    qr_side = min(width - 2 * pad, round(height * 0.707))
+    divider_y = pad + qr_side + round(height * 0.04)
+    bank_y = divider_y + round(height * 0.03)
+    acct_y = divider_y + round(height * 0.09)
+    bank_font = ImageFont.truetype(str(font_path), max(8, round(height * 0.04)))
+    acct_font = ImageFont.truetype(str(font_path), max(10, round(height * 0.057)))
+    bank_track = height * 0.0053   # extra letter spacing for the caps bank name
+    acct_track = height * 0.002
+
+    card = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    d = ImageDraw.Draw(card)
+    d.rounded_rectangle((0, 0, width - 1, height - 1), radius=radius, fill=(255, 255, 255, 255))
+
+    qr = Image.open(qr_path).convert("RGB").resize((qr_side, qr_side), Image.LANCZOS)
+    card.paste(qr, ((width - qr_side) // 2, pad))
+
+    inset = round(width * 0.11)
+    d.line((inset, divider_y, width - inset, divider_y), fill=(225, 225, 232, 255), width=1)
+
+    def tracked_width(text: str, font, spacing: float) -> float:
+        return sum(d.textlength(ch, font=font) for ch in text) + spacing * (len(text) - 1)
+
+    def draw_tracked(x: float, y: int, text: str, font, spacing: float, fill) -> None:
+        for ch in text:
+            d.text((x, y), ch, font=font, fill=fill)
+            x += d.textlength(ch, font=font) + spacing
+
+    for text, font, spacing, y, fill in (
+        (bank_name, bank_font, bank_track, bank_y, (200, 30, 40, 255)),
+        (account, acct_font, acct_track, acct_y, (25, 25, 32, 255)),
+    ):
+        w = tracked_width(text, font, spacing)
+        draw_tracked((width - w) / 2, y, text, font, spacing, fill)
+
+    card.save(out_path)
     return out_path
 
 

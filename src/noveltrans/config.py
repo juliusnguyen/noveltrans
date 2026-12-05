@@ -428,6 +428,33 @@ class AppConfig:
         self._s.setValue("tts_clean_text", bool(value))
 
     @property
+    def video_qr_image(self) -> str:
+        """Path to the donation QR image drawn beside the logo on every video. "" = off."""
+        return str(self._s.value("video_qr_image", ""))
+
+    @video_qr_image.setter
+    def video_qr_image(self, value: str) -> None:
+        self._s.setValue("video_qr_image", value)
+
+    @property
+    def video_qr_bank(self) -> str:
+        """Bank name printed under the QR card (e.g. "TECHCOMBANK")."""
+        return str(self._s.value("video_qr_bank", ""))
+
+    @video_qr_bank.setter
+    def video_qr_bank(self, value: str) -> None:
+        self._s.setValue("video_qr_bank", value)
+
+    @property
+    def video_qr_account(self) -> str:
+        """Account number printed under the QR card."""
+        return str(self._s.value("video_qr_account", ""))
+
+    @video_qr_account.setter
+    def video_qr_account(self, value: str) -> None:
+        self._s.setValue("video_qr_account", value)
+
+    @property
     def tts_clean_extra_remove(self) -> str:
         """Extra characters to strip before TTS, on top of the automatic cleaning.
         Only affects characters that would otherwise be kept (e.g. "()" so parentheses
