@@ -2984,9 +2984,11 @@ class VideoWorker(PausableWorker):
         thumb_image_path: Path | str = "",  # thumbnail base image; "" → reuse image_path
         tags: str = "",  # novel-level YouTube tags (comma-joined) written per part
         source_audio: bool = False,  # render the site's audio edition (059.07)
+        qr_overlay=None,  # QrOverlay | None — donation QR card beside the logo
         parent=None,
     ):
         super().__init__(parent)
+        self.qr_overlay = qr_overlay
         self.project_path = Path(project_path)
         self.voice = voice
         self.source_audio = source_audio
@@ -3239,6 +3241,7 @@ class VideoWorker(PausableWorker):
                             encoder=self.encoder,
                             photo_focus=clamp_photo_focus(self.photo_focus),
                             photo_zoom=clamp_photo_zoom(self.photo_zoom),
+                            qr_overlay=self.qr_overlay,
                             # Cancel only — do NOT gate pause here. This callback is polled inside a
                             # deadline-bounded ffmpeg/TTS wait; holding it would trip the timeout, and
                             # synthesize_chapter buffers the whole chapter in RAM until it writes.
@@ -3604,9 +3607,11 @@ class VideoPreviewWorker(QThread):
         bg_color: str = "",  # background hex "#rrggbb"; "" → the default pastel gradient
         photo_focus: tuple[float, float] | None = None,  # small-photo framing; None → centre
         photo_zoom: float | None = None,  # small-photo zoom; None → 1.0
+        qr_overlay=None,  # QrOverlay | None — donation QR card beside the logo
         parent=None,
     ):
         super().__init__(parent)
+        self.qr_overlay = qr_overlay
         self.image_path = Path(image_path)
         self.novel_title = novel_title
         self.sample_title = sample_title
@@ -3644,6 +3649,7 @@ class VideoPreviewWorker(QThread):
                     bg_color=hex_to_rgb(self.bg_color),
                     photo_focus=clamp_photo_focus(self.photo_focus),
                     photo_zoom=clamp_photo_zoom(self.photo_zoom),
+                    qr_overlay=self.qr_overlay,
                 )
             self.done.emit(str(out))
         except TtsError as exc:
