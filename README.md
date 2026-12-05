@@ -10,6 +10,20 @@
 | **4. Nghe audio** | Đọc bản dịch thành audio bằng **VieNeu-TTS** (chạy local, 20 giọng tiếng Việt). MP3/WAV từng chương, resume, tạo lại từng chương, double-click để nghe. Chọn **giọng** (mỗi giọng mang sẵn phong cách tự nhiên / kể chuyện / tin tức), xem trước văn bản engine sẽ đọc, và tinh chỉnh **tốc độ / âm lượng / khoảng lặng / độ biểu cảm / chất lượng** trong Cài đặt. Truyện tự viết bằng tiếng Việt thì chọn nguồn **Bản gốc** để đọc thẳng nội dung (không cần dịch). Có nút **⏸ Tạm dừng** cạnh nút Dừng. |
 | **5. Video** | Ghép audio các chương thành **video kiểu trình phát nhạc** (ảnh nền + cột sóng + tên chương) để đăng YouTube. Chọn phạm vi **Toàn bộ / khoảng chương / theo lô** (ví dụ 20 chương một video), chất lượng **1080p hoặc 720p** (có bản “không đĩa xoay” render nhanh hơn nhiều), phông chữ, ảnh nền, màu nền, và **Xem trước** trước khi render — trong cửa sổ xem trước có thể **kéo trên ảnh nhỏ** để chọn phần ảnh hiện trong khung, phóng to 100–300% (lăn chuột hoặc ô %), và **Căn giữa** để trả về mặc định; mỗi truyện nhớ khung ảnh riêng, đổi ảnh nền thì khung về giữa. Tạo **phụ đề `.srt`** (kể cả cho audio cũ chưa có mốc thời gian) với tuỳ chọn **chèn phụ đề cố định** vào video; **ảnh bìa (thumbnail)** có cửa sổ chỉnh tay (kéo vị trí tên truyện / PHẦN N, đổi phông, tagline) và tạo lại hàng loạt mà không phải render lại video; **tags YouTube** sinh bằng LLM như tab 2. **Mô tả** của mỗi phần luôn nằm dưới giới hạn **5000 ký tự** của YouTube — lô quá lớn thì mục lục chương bị cắt bớt (có cảnh báo ⚠️ ngay trên bảng phần, đổi số chương/video là thấy liền), và trong **Chi tiết phần** có nút **Shorten by AI** rút gọn tên từng chương (`Chương 1` → `C.1`, bỏ tên truyện/tác giả/dòng “Tạo bởi”) để nhét vừa nhiều chương hơn — rút gọn xong mà vẫn còn chỗ thì tên truyện/tác giả/“Tạo bởi” được thêm lại, nhưng chỉ khi không phải bỏ bớt chương nào. Đổi tên chương sau khi đã render thì mô tả của phần đó **tự cập nhật** lần sau mở truyện. Bảng **danh sách phần** hiện phần nào đã tạo / đã tải lên, tạo tiếp phần còn thiếu, tách hoặc gộp 2 phần liền kề, và tự đánh dấu trạng thái. **⬆️ Tải lên YouTube** chạy tự động qua một cửa sổ Chrome riêng (đăng nhập một lần trong Cài đặt): chọn chế độ hiển thị hoặc **hẹn giờ đăng** cách nhau N ngày, thêm vào **danh sách phát**, cập nhật ảnh bìa và tải phụ đề lên cho video đã đăng. Cần `ffmpeg`. Có nút **⏸ Tạm dừng** cạnh nút Dừng. |
 
+## Các tab truyện
+
+Mỗi truyện mở trong một tab riêng (**＋** hoặc Cmd/Ctrl+T). **Tắt app mở lại thì các tab
+đang mở truyện vẫn y nguyên**: đúng thứ tự, đúng bước (Tải / Dịch / …) đang xem và đúng tab
+đang chọn. Tab trống không được giữ lại; truyện đã bị xoá khỏi thư viện thì bỏ qua. Mở lại
+**chỉ mở truyện, không tự chạy tiếp** việc đang dở — bấm chạy lại như thường.
+
+Nhìn tab là biết truyện nào đang được xử lý:
+
+- **⏳** đang chạy (tải, dịch, tạo audio, video…) — rê chuột lên tab để xem việc gì;
+- **⏸** mọi việc của truyện đó đang tạm dừng;
+- **✅** vừa chạy xong — dấu này mất khi bạn **bấm vào tab** lần đầu. Lưu ý ✅ nghĩa là
+  "đã kết thúc", kể cả khi việc đó bị lỗi hoặc bạn tự dừng.
+
 ## Chạy nền ở thanh menu
 
 Việc tải / dịch / tạo audio / render video chạy hàng giờ, nên **đóng cửa sổ (✕) sẽ thu nhỏ

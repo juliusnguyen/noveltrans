@@ -290,9 +290,13 @@ class ScrapeTab(QWidget):
 
     # --------------------------------------------------------- load existing
 
-    def refresh_recent(self, select_path: str = "") -> None:
-        """Re-list library projects in the picker; optionally select one."""
-        self.picker.refresh(self.config.library_dir, select_path)
+    def refresh_recent(self, select_path: str = "", default_to_first: bool = True) -> None:
+        """Re-list library projects in the picker; optionally select one.
+
+        `default_to_first=False` opens nothing when `select_path` is not in the library —
+        restoring several saved tabs must never make them all open the first novel.
+        """
+        self.picker.refresh(self.config.library_dir, select_path, default_to_first=default_to_first)
 
     def _select_in_picker(self, path: str) -> None:
         """Set the recent picker to `path` (or blank) without re-triggering a load."""

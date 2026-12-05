@@ -620,3 +620,302 @@ class TestEditMenu:
         self._actions(main)["Sao chép"].trigger()
         assert QApplication.clipboard().text() == "một dòng"
         table.close()
+
+
+# --- feature 126: tabs survive a restart; ⏳/⏸/✅ marks on busy tabs -----------------------
+
+
+def _isolated_config(tmp_path, library_dir):
+    from PySide6.QtCore import QSettings
+
+    config = AppConfig()
+    config._s = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
+    config.library_dir = library_dir
+    return config
+
+
+def _make_project(library, title):
+    from noveltrans.models import ChapterRef, NovelMeta
+    from noveltrans.storage import NovelProject
+
+    library.mkdir(parents=True, exist_ok=True)
+    meta = NovelMeta(url=f"https://example.com/{title}", site="example", title=title)
+    refs = [ChapterRef(index=0, title="第1章", url="https://example.com/1")]
+    project = NovelProject.create(library, meta, refs)
+    path = str(project.path)
+    project.close()
+    return path
+
+
+class TestTabRestore:
+    @pytest.fixture
+    def library(self, tmp_path):
+        library = tmp_path / "library"
+        paths = [_make_project(library, t) for t in ("Một", "Hai", "Ba")]
+        return library, paths
+
+    def _window(self, tmp_path, monkeypatch, library):
+        monkeypatch.setattr(mw, "AppState", lambda: AppState(state_dir=tmp_path / "state"))
+        return mw.MainWindow(_isolated_config(tmp_path, library))
+
+    def _seed(self, tmp_path, tabs, current=0):
+        from noveltrans.storage.state import OpenTab
+
+        state = AppState(state_dir=tmp_path / "state")
+        state.open_tabs = [OpenTab(p, s) for p, s in tabs]
+        state.current_tab = current
+        state.save()
+
+    def _paths(self, window):
+        return [
+            window.workspaces.widget(i).current_project_path()
+            for i in range(window.workspaces.count())
+        ]
+
+    def _saved(self, tmp_path):
+        return AppState(state_dir=tmp_path / "state")
+
+    def test_restores_novels_in_order_on_their_step(self, qapp, tmp_path, monkeypatch, library):
+        lib, (one, two, three) = library
+        self._seed(tmp_path, [(three, 1), (one, 3)], current=1)
+        window = self._window(tmp_path, monkeypatch, lib)
+        try:
+            assert self._paths(window) == [three, one]
+            assert window.workspaces.currentIndex() == 1
+            assert window.workspaces.widget(0).tabs.currentIndex() == 1
+            assert window.workspaces.widget(1).tabs.currentIndex() == 3
+            assert window.state.last_project == one  # the tab on screen
+        finally:
+            window.close()
+
+    def test_a_vanished_novel_is_skipped(self, qapp, tmp_path, monkeypatch, library):
+        lib, (one, _two, _three) = library
+        self._seed(tmp_path, [(str(lib / "gone"), 0), (one, 0)], current=0)
+        window = self._window(tmp_path, monkeypatch, lib)
+        try:
+            assert self._paths(window) == [one]
+        finally:
+            window.close()
+
+    def test_a_novel_outside_the_library_is_skipped(self, qapp, tmp_path, monkeypatch, library):
+        lib, (one, _two, _three) = library
+        elsewhere = _make_project(tmp_path / "other-library", "Ngoài")
+        self._seed(tmp_path, [(elsewhere, 0), (one, 0)])
+        window = self._window(tmp_path, monkeypatch, lib)
+        try:
+            assert self._paths(window) == [one]
+        finally:
+            window.close()
+
+    def test_a_duplicate_opens_once_without_a_warning(self, qapp, tmp_path, monkeypatch, library):
+        lib, (one, two, _three) = library
+        warnings = []
+        monkeypatch.setattr(mw.QMessageBox, "warning", lambda *a, **k: warnings.append(a))
+        self._seed(tmp_path, [(one, 0), (two, 0), (one, 2)])
+        window = self._window(tmp_path, monkeypatch, lib)
+        try:
+            assert self._paths(window) == [one, two]
+            assert warnings == []
+        finally:
+            window.close()
+
+    def test_nothing_to_restore_gives_one_blank_tab(self, qapp, tmp_path, monkeypatch, library):
+        """Every novel was closed last time: one blank tab, no auto-picked novel."""
+        lib, _paths = library
+        self._seed(tmp_path, [])
+        window = self._window(tmp_path, monkeypatch, lib)
+        try:
+            assert self._paths(window) == [""]
+        finally:
+            window.close()
+
+    def test_old_state_files_keep_the_single_last_novel(self, qapp, tmp_path, monkeypatch, library):
+        lib, (_one, two, _three) = library
+        state = AppState(state_dir=tmp_path / "state")
+        state.touch_project(two)
+        window = self._window(tmp_path, monkeypatch, lib)
+        try:
+            assert self._paths(window) == [two]
+            assert self._saved(tmp_path).open_tabs is not None  # migrated on first run
+        finally:
+            window.close()
+
+    def test_a_broken_novel_does_not_block_startup(self, qapp, tmp_path, monkeypatch, library):
+        lib, (one, two, _three) = library
+        real = Workspace.open_project
+
+        def flaky(self, path, **kw):
+            if path == one:
+                raise RuntimeError("corrupt")
+            return real(self, path, **kw)
+
+        monkeypatch.setattr(Workspace, "open_project", flaky)
+        self._seed(tmp_path, [(one, 0), (two, 0)])
+        window = self._window(tmp_path, monkeypatch, lib)
+        try:
+            assert self._paths(window) == [two]
+        finally:
+            window.close()
+
+    def test_restore_resumes_no_job(self, qapp, tmp_path, monkeypatch, library):
+        lib, (one, two, _three) = library
+        self._seed(tmp_path, [(one, 0), (two, 0)])
+        window = self._window(tmp_path, monkeypatch, lib)
+        try:
+            for i in range(window.workspaces.count()):
+                assert not window.workspaces.widget(i).is_busy(window._job_registry)
+        finally:
+            window.close()
+
+    def test_every_change_is_saved_at_once(self, qapp, tmp_path, monkeypatch, library):
+        from noveltrans.storage.state import OpenTab
+
+        lib, (one, two, three) = library
+        self._seed(tmp_path, [(one, 0), (two, 0)])
+        window = self._window(tmp_path, monkeypatch, lib)
+        try:
+            ws3 = window._add_workspace()
+            assert self._saved(tmp_path).open_tabs == [
+                OpenTab(one),
+                OpenTab(two),
+            ]  # blank: not saved
+            ws3.open_project(three)
+            assert self._saved(tmp_path).open_tabs == [OpenTab(one), OpenTab(two), OpenTab(three)]
+            window.workspaces.tabBar().moveTab(0, 2)
+            assert [t.path for t in self._saved(tmp_path).open_tabs] == [two, three, one]
+            window.workspaces.widget(0).tabs.setCurrentIndex(2)
+            assert self._saved(tmp_path).open_tabs[0] == OpenTab(two, 2)
+            window.workspaces.setCurrentIndex(1)
+            assert self._saved(tmp_path).current_tab == 1
+            window._close_workspace(1)
+            assert [t.path for t in self._saved(tmp_path).open_tabs] == [two, one]
+        finally:
+            window.close()
+
+    def test_closing_the_window_does_not_shrink_the_saved_list(
+        self, qapp, tmp_path, monkeypatch, library
+    ):
+        lib, (one, two, three) = library
+        self._seed(tmp_path, [(one, 0), (two, 0), (three, 0)], current=2)
+        window = self._window(tmp_path, monkeypatch, lib)
+        window.close()
+        window.deleteLater()
+        qapp.processEvents()
+        saved = self._saved(tmp_path)
+        assert [t.path for t in saved.open_tabs] == [one, two, three]
+        assert saved.current_tab == 2
+
+
+class TestRunningMarks:
+    @pytest.fixture
+    def window(self, qapp, tmp_path, monkeypatch):
+        from noveltrans.gui.jobs import JobRegistry
+
+        monkeypatch.setattr(mw, "job_registry", JobRegistry())
+        monkeypatch.setattr(mw, "AppState", lambda: AppState(state_dir=tmp_path / "state"))
+        window = mw.MainWindow(_isolated_config(tmp_path, tmp_path / "empty-library"))
+        window._badge_timer.stop()  # tests drive refreshes by hand
+        yield window
+        window.close()
+
+    def _busy(self, monkeypatch, ws, busy):
+        monkeypatch.setattr(ws, "has_running_workers", lambda: busy)
+
+    def _text(self, window, i=0):
+        return window.workspaces.tabText(i), window.workspaces.tabToolTip(i)
+
+    def test_idle_tabs_look_exactly_as_before(self, window):
+        window._refresh_running_badges()
+        assert self._text(window) == ("Truyện 1", "")
+
+    def test_running_then_done_then_cleared_by_a_click(self, window, monkeypatch):
+        ws = window.workspaces.widget(0)
+        window._set_ws_title(ws, "Tên Truyện")
+        self._busy(monkeypatch, ws, True)
+        window._refresh_running_badges()
+        text, tip = self._text(window)
+        assert text == f"{mw.RUNNING_MARK} Tên Truyện"
+        assert tip.startswith("Tên Truyện\n") and "Đang chạy" in tip
+
+        self._busy(monkeypatch, ws, False)
+        window._refresh_running_badges()
+        assert self._text(window)[0] == f"{mw.DONE_MARK} Tên Truyện"
+        window._refresh_running_badges()  # stays done until clicked
+        assert self._text(window)[0] == f"{mw.DONE_MARK} Tên Truyện"
+
+        # the tab is already current: a click must still clear it
+        window.workspaces.tabBar().tabBarClicked.emit(0)
+        assert self._text(window) == ("Tên Truyện", "Tên Truyện")
+
+    def test_switching_tabs_without_a_click_keeps_the_done_mark(self, window, monkeypatch):
+        ws = window.workspaces.widget(0)
+        window._add_workspace()
+        self._busy(monkeypatch, ws, True)
+        window._refresh_running_badges()
+        self._busy(monkeypatch, ws, False)
+        window._refresh_running_badges()
+        window.workspaces.setCurrentIndex(0)
+        assert self._text(window)[0].startswith(mw.DONE_MARK)
+
+    def test_running_again_overrides_done(self, window, monkeypatch):
+        ws = window.workspaces.widget(0)
+        for busy in (True, False, True):
+            self._busy(monkeypatch, ws, busy)
+            window._refresh_running_badges()
+        assert self._text(window)[0].startswith(mw.RUNNING_MARK)
+
+    def test_a_tab_that_never_ran_never_shows_done(self, window):
+        for _ in range(3):
+            window._refresh_running_badges()
+        assert self._text(window)[0] == "Truyện 1"
+
+    def test_retitling_while_running_keeps_the_mark(self, window, monkeypatch):
+        ws = window.workspaces.widget(0)
+        self._busy(monkeypatch, ws, True)
+        window._refresh_running_badges()
+        window._set_ws_title(ws, "Tên Mới")
+        assert self._text(window)[0] == f"{mw.RUNNING_MARK} Tên Mới"
+
+    def test_registry_jobs_name_the_work_and_show_pause(self, window, qapp):
+        from tests.test_job_registry import _FakeWorker
+
+        ws = window.workspaces.widget(0)
+        registry = window._job_registry
+        worker = _FakeWorker()
+        job = registry.register(worker, kind="Dịch", novel="x")
+        ws.translate_tab._job = job
+        qapp.processEvents()  # job_added → deferred refresh, no timer needed
+        text, tip = self._text(window)
+        assert text.startswith(mw.RUNNING_MARK) and "Đang chạy: Dịch" in tip
+
+        registry.pause(job.id)
+        qapp.processEvents()
+        text, tip = self._text(window)
+        assert text.startswith(mw.PAUSED_MARK) and "(tạm dừng)" in tip
+
+        worker.finished.emit()
+        qapp.processEvents()
+        assert self._text(window)[0].startswith(mw.DONE_MARK)
+
+    def test_closing_a_running_tab_leaves_no_stale_entry(self, window, monkeypatch):
+        ws = window._add_workspace()
+        self._busy(monkeypatch, ws, True)
+        window._refresh_running_badges()
+        monkeypatch.setattr(
+            mw.QMessageBox, "question", lambda *a, **k: mw.QMessageBox.StandardButton.Yes
+        )
+        monkeypatch.setattr(ws, "shutdown", lambda: None)
+        window._close_workspace(window.workspaces.indexOf(ws))
+        window._refresh_running_badges()
+        assert ws not in window._ws_state and ws not in window._ws_shown
+
+    @pytest.mark.parametrize("vertical", [True, False])
+    def test_marks_paint_in_both_orientations(self, window, monkeypatch, vertical):
+        window.config.workspace_tabs_vertical = vertical
+        window._apply_tab_orientation()
+        ws = window.workspaces.widget(0)
+        self._busy(monkeypatch, ws, True)
+        window._refresh_running_badges()
+        bar = window.workspaces.tabBar()
+        assert not bar.grab().isNull()
+        assert bar.tabText(0).startswith(mw.RUNNING_MARK)
