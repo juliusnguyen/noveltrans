@@ -29,6 +29,7 @@ Rules worth knowing before changing anything here:
 from __future__ import annotations
 
 import sys
+import time
 
 from PySide6.QtCore import QObject, QRect, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
@@ -41,6 +42,9 @@ from noveltrans.gui.notify import set_dock_badge
 from noveltrans.gui.style import ACCENT
 
 _GLYPH_ASSET = "tray-glyph.png"
+
+# A click on the icon within this long of the popup hiding is taken as the click that hid it.
+_RECLICK_SECONDS = 0.4
 
 # The UI's accent — used as the filled glyph color on platforms that don't recolour a
 # template/mask icon per-theme. Taken from the theme rather than the logo: the mark is
@@ -150,11 +154,27 @@ class TrayController(QObject):
     # ------------------------------------------------------------------ events
 
     def _on_activated(self, reason) -> None:
+        """A click on the icon toggles the popup — it no longer closes itself on that click,
+        since it is not a Qt.Popup (see job_popup.py)."""
         if reason in (
             QSystemTrayIcon.ActivationReason.Trigger,
             QSystemTrayIcon.ActivationReason.Context,
-            QSystemTrayIcon.ActivationReason.DoubleClick,
         ):
+            self.toggle_popup()
+        elif reason == QSystemTrayIcon.ActivationReason.DoubleClick:
+            self.show_popup()  # the second click of a double-click must not close it again
+
+    def toggle_popup(self) -> None:
+        if self.popup is None:
+            return
+        if self.popup.isVisible():
+            self.popup.hide()
+        elif time.monotonic() - self.popup.hidden_at < _RECLICK_SECONDS:
+            # The click that hid it: clicking the icon can deactivate the panel first, so it
+            # dismisses itself an instant before this handler runs. Reopening would make the
+            # icon unable to close its own panel.
+            return
+        else:
             self.show_popup()
 
     def show_popup(self) -> None:

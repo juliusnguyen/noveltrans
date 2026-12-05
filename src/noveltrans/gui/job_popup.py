@@ -1,17 +1,33 @@
 """The panel that drops out of the menu-bar icon: one row per running job.
 
-A frameless `Qt::Popup` widget rather than a tray `QMenu` of `QWidgetAction`s. On macOS
+A frameless tool window rather than a tray `QMenu` of `QWidgetAction`s. On macOS
 Qt renders a tray menu as a native NSMenu, and while that is open AppKit owns the run
 loop — queued cross-thread signal delivery (exactly how `worker.progress` reaches the GUI
 thread) is not reliably pumped there. The whole point of this panel is a progress bar that
 *moves while it is open*, so a native menu is the wrong vehicle. Being an ordinary widget
 also means it styles with the app's QSS and can be built and asserted in offscreen tests
 with no system tray at all.
+
+**Not `Qt::Popup`, and it dismisses itself** (changes/127-TRAY-POPUP-STAYS-OPEN). A Qt popup
+closes the moment its app is not active, and a menu-bar click reaches an app that is NOT
+active — it runs as an Accessory with no Dock tile. `activateWindow()` asks macOS to activate
+the app, but asynchronously: measured, Qt closed the popup ~10 ms after showing it, before
+`ApplicationActive` arrived — 10 of 10 times when another app held focus. In real use the
+race was sometimes won, which is why the panel "sometimes" vanished and a few clicks got it
+to stay. So it is a plain frameless, always-on-top tool window, and it closes when:
+
+* it HAD been active and has lost activation (the user clicked elsewhere) — re-checked after
+  `DISMISS_DELAY_MS`, because activation can blip off and straight back on while the app is
+  still coming forward (measured once in ten);
+* the menu-bar icon is clicked again (the tray toggles it), Esc is pressed, or one of its
+  commands is chosen.
 """
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, QRect, Qt, Signal
+import time
+
+from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -26,6 +42,9 @@ from noveltrans.gui.jobs import job_registry
 from noveltrans.gui.widgets import PauseButton
 
 POPUP_WIDTH = 320
+# Grace before acting on a lost activation: long enough to ride out an off-and-on blip while
+# macOS brings the app forward, short enough that clicking away still feels immediate.
+DISMISS_DELAY_MS = 150
 EMPTY_TEXT = "Không có tiến trình nào đang chạy."
 
 # These drive a real Chrome window; pausing one parks a live Google session rather
@@ -109,7 +128,20 @@ class JobPopup(QWidget):
         super().__init__(parent)
         self.registry = registry if registry is not None else job_registry
         self.setObjectName("jobPopup")
-        self.setWindowFlags(Qt.WindowType.Popup)
+        # A tool window never auto-closes the way Qt.Popup does (see the module docstring).
+        # It also takes no Dock/taskbar slot, and stays above the frontmost app's windows.
+        self.setWindowFlags(
+            Qt.WindowType.Tool
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+        )
+        # On macOS a Qt.Tool window is an NSPanel with hidesOnDeactivate: AppKit would hide
+        # it behind Qt's back (still `isVisible()`), on the very blips we mean to ignore.
+        # We decide when it goes.
+        self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow, True)
+        self._was_active = False  # has been active since this show
+        self._active = False
+        self.hidden_at = 0.0  # monotonic time of the last hide, for the tray's toggle
         self.setFixedWidth(POPUP_WIDTH)
         self._rows: dict[int, JobRow] = {}
 
@@ -198,6 +230,34 @@ class JobPopup(QWidget):
         self.refresh()
         self.adjustSize()
         self.move(popup_at(anchor, screen, self.size()))
+        self._was_active = self._active = False
         self.show()
         self.raise_()
-        self.activateWindow()  # a click that doesn't activate the app still gets events
+        self.activateWindow()  # asks macOS to bring the app forward; arrives asynchronously
+
+    # ------------------------------------------------------------- dismissal
+
+    def event(self, event) -> bool:
+        kind = event.type()
+        if kind == QEvent.Type.WindowActivate:
+            self._was_active = self._active = True
+        elif kind == QEvent.Type.WindowDeactivate:
+            self._active = False
+            if self._was_active:
+                QTimer.singleShot(DISMISS_DELAY_MS, self._dismiss_if_inactive)
+        elif kind == QEvent.Type.Hide:
+            self.hidden_at = time.monotonic()
+        return super().event(event)
+
+    def _dismiss_if_inactive(self) -> None:
+        # Our own flag, not isActiveWindow(): measured on macOS, a tool window with
+        # WA_MacAlwaysShowToolWindow still reports itself active after the user has
+        # switched to another app.
+        if self.isVisible() and not self._active:
+            self.hide()
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() == Qt.Key.Key_Escape:
+            self.hide()
+            return
+        super().keyPressEvent(event)

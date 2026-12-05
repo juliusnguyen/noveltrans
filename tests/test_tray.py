@@ -186,3 +186,52 @@ def _fail(message: str):
             pytest.fail(message)
 
     return _Boom
+
+
+class TestPopupToggle:
+    """Feature 127: the icon toggles the panel, since the panel no longer closes on that click."""
+
+    class _FakeTray:
+        def geometry(self):
+            from PySide6.QtCore import QRect
+
+            return QRect(700, 0, 24, 24)
+
+    def _controller(self, qapp):
+        from noveltrans.gui.job_popup import JobPopup
+
+        controller = TrayController(_FakeWindow(), JobRegistry())
+        controller.tray = self._FakeTray()
+        controller.popup = JobPopup(controller.registry)
+        return controller
+
+    def test_a_click_opens_and_the_next_click_closes(self, qapp):
+        controller = self._controller(qapp)
+        controller._on_activated(QSystemTrayIcon.ActivationReason.Trigger)
+        assert controller.popup.isVisible()
+        controller._on_activated(QSystemTrayIcon.ActivationReason.Trigger)
+        assert not controller.popup.isVisible()
+
+    def test_the_click_that_dismissed_it_does_not_reopen_it(self, qapp):
+        """Clicking the icon can deactivate the panel first, hiding it a moment earlier."""
+        controller = self._controller(qapp)
+        controller.show_popup()
+        controller.popup.hide()  # what the deactivation did just before the click arrived
+        controller._on_activated(QSystemTrayIcon.ActivationReason.Trigger)
+        assert not controller.popup.isVisible()
+
+    def test_a_later_click_reopens(self, qapp, monkeypatch):
+        controller = self._controller(qapp)
+        controller.show_popup()
+        controller.popup.hide()
+        controller.popup.hidden_at -= tray_module._RECLICK_SECONDS + 1
+        controller._on_activated(QSystemTrayIcon.ActivationReason.Trigger)
+        assert controller.popup.isVisible()
+        controller.popup.hide()
+
+    def test_a_double_click_leaves_it_open(self, qapp):
+        controller = self._controller(qapp)
+        controller._on_activated(QSystemTrayIcon.ActivationReason.Trigger)
+        controller._on_activated(QSystemTrayIcon.ActivationReason.DoubleClick)
+        assert controller.popup.isVisible()
+        controller.popup.hide()
