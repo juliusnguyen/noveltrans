@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from PySide6.QtCore import QObject, QRect, QSize, Signal
 
+from noveltrans.gui import job_popup as popup_module
 from noveltrans.gui.job_popup import EMPTY_TEXT, JobPopup, popup_at
 from noveltrans.gui.jobs import JobRegistry
 
@@ -166,3 +167,95 @@ class TestBrowserJobHint:
     def test_a_local_job_carries_no_browser_warning(self, popup, registry):
         job = registry.register(_FakeWorker(), kind="Nghe audio", novel="Truyện A")
         assert "Chrome" not in popup._rows[job.id].pause_button.toolTip()
+
+
+class TestDismissal:
+    """Feature 127: the panel is a tool window that closes itself — never on the race.
+
+    A Qt.Popup was closed by Qt ~10 ms after showing, before macOS had activated the app
+    (0/10 kept open on real clicks). These pin the replacement's rules.
+    """
+
+    def _wait(self, qapp, ms):
+        from PySide6.QtCore import QEventLoop, QTimer
+
+        loop = QEventLoop()
+        QTimer.singleShot(ms, loop.quit)
+        loop.exec()
+
+    def _send(self, popup, kind):
+        from PySide6.QtCore import QEvent
+        from PySide6.QtWidgets import QApplication
+
+        QApplication.sendEvent(popup, QEvent(kind))
+
+    def test_it_is_not_a_qt_popup(self, popup):
+        from PySide6.QtCore import Qt
+
+        flags = popup.windowFlags()
+        assert flags & Qt.WindowType.WindowType_Mask != Qt.WindowType.Popup
+        assert flags & Qt.WindowType.Tool == Qt.WindowType.Tool
+        assert flags & Qt.WindowType.WindowStaysOnTopHint
+        assert popup.testAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)
+
+    def test_losing_activation_before_ever_having_it_keeps_it_open(self, qapp, popup):
+        """The race itself: the app is not active yet when the panel appears."""
+        from PySide6.QtCore import QEvent
+
+        popup.show_at(QRect(700, 0, 24, 24), QRect(0, 0, 1440, 900))
+        self._send(popup, QEvent.Type.WindowDeactivate)
+        self._wait(qapp, popup_module.DISMISS_DELAY_MS + 100)
+        assert popup.isVisible()
+        popup.hide()
+
+    def test_clicking_away_after_activation_closes_it(self, qapp, popup):
+        from PySide6.QtCore import QEvent
+
+        popup.show_at(QRect(700, 0, 24, 24), QRect(0, 0, 1440, 900))
+        self._wait(qapp, 50)  # let the platform's own activation land first
+        self._send(popup, QEvent.Type.WindowActivate)
+        self._send(popup, QEvent.Type.WindowDeactivate)
+        assert popup.isVisible()  # not instantly — after the grace period
+        self._wait(qapp, popup_module.DISMISS_DELAY_MS + 100)
+        assert not popup.isVisible()
+
+    def test_an_activation_blip_does_not_close_it(self, qapp, popup):
+        from PySide6.QtCore import QEvent
+
+        popup.show_at(QRect(700, 0, 24, 24), QRect(0, 0, 1440, 900))
+        self._wait(qapp, 50)
+        self._send(popup, QEvent.Type.WindowActivate)
+        self._send(popup, QEvent.Type.WindowDeactivate)
+        self._send(popup, QEvent.Type.WindowActivate)  # back on within the grace period
+        self._wait(qapp, popup_module.DISMISS_DELAY_MS + 100)
+        assert popup.isVisible()
+        popup.hide()
+
+    def test_each_show_starts_fresh(self, qapp, popup):
+        """Activation seen on a previous show must not arm dismissal for the next one."""
+        from PySide6.QtCore import QEvent
+
+        popup.show_at(QRect(700, 0, 24, 24), QRect(0, 0, 1440, 900))
+        self._send(popup, QEvent.Type.WindowActivate)
+        popup.hide()
+        popup.show_at(QRect(700, 0, 24, 24), QRect(0, 0, 1440, 900))
+        self._send(popup, QEvent.Type.WindowDeactivate)
+        self._wait(qapp, popup_module.DISMISS_DELAY_MS + 100)
+        assert popup.isVisible()
+        popup.hide()
+
+    def test_escape_closes_it(self, qapp, popup):
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+
+        popup.show_at(QRect(700, 0, 24, 24), QRect(0, 0, 1440, 900))
+        QTest.keyClick(popup, Qt.Key.Key_Escape)
+        assert not popup.isVisible()
+
+    def test_hiding_records_when(self, qapp, popup):
+        import time
+
+        popup.show_at(QRect(700, 0, 24, 24), QRect(0, 0, 1440, 900))
+        before = time.monotonic()
+        popup.hide()
+        assert popup.hidden_at >= before
