@@ -98,15 +98,29 @@ class Workspace(QWidget):
         self.title_changed.emit(self.scrape_tab.current_title())
         self.project_opened.emit(path)
 
+    def open_project(self, path: str, *, default_to_first: bool = False) -> bool:
+        """Open `path` in every inner tab. True if the scrape tab ended up on `path`.
+
+        With `default_to_first=False` (the default) a path missing from the library opens
+        nothing — so a restored tab whose novel moved does not silently become another one.
+        """
+        if not path and not default_to_first:
+            return False
+        self.scrape_tab.refresh_recent(select_path=path, default_to_first=default_to_first)
+        if path:
+            self.translate_tab.refresh_projects(select_path=path)
+            self.export_tab.refresh_projects(select_path=path)
+            self.audio_tab.refresh_projects(select_path=path)
+            self.video_tab.refresh_projects(select_path=path)
+        return bool(path) and self.current_project_path() == path
+
     def reopen_last_project(self) -> None:
-        """Reopen the novel from the previous session (first workspace only)."""
-        last = self.state.valid_last_project()
-        self.scrape_tab.refresh_recent(select_path=last)
-        if last:
-            self.translate_tab.refresh_projects(select_path=last)
-            self.export_tab.refresh_projects(select_path=last)
-            self.audio_tab.refresh_projects(select_path=last)
-            self.video_tab.refresh_projects(select_path=last)
+        """Reopen the novel from the previous session (first workspace only).
+
+        Kept for state files from before tab restore: falls back to the first novel in
+        the library when the last one is gone, as it always has.
+        """
+        self.open_project(self.state.valid_last_project(), default_to_first=True)
 
     def current_project_path(self) -> str:
         project = self.scrape_tab.project
@@ -114,6 +128,39 @@ class Workspace(QWidget):
 
     def current_title(self) -> str:
         return self.scrape_tab.current_title()
+
+    def current_step(self) -> int:
+        return max(0, self.tabs.currentIndex())
+
+    def set_step(self, step: int) -> None:
+        self.tabs.setCurrentIndex(max(0, min(step, self.tabs.count() - 1)))
+
+    def _inner_tabs(self) -> tuple:
+        return (self.scrape_tab, self.translate_tab, self.export_tab,
+                self.audio_tab, self.video_tab)
+
+    def running_jobs(self, registry) -> list:
+        """This workspace's jobs still live in `registry`.
+
+        The registry deliberately holds no widget references (jobs.py), so ownership is
+        read from the other side: each inner tab keeps the Job it registered. A tab that
+        runs two jobs at once remembers only the latest, so this list can be short by
+        one; `is_busy` does not depend on it alone.
+        """
+        jobs, seen = [], set()
+        for tab in self._inner_tabs():
+            for attr in ("_job", "_push_job"):
+                job = getattr(tab, attr, None)
+                if job is not None and job.id not in seen and registry.job(job.id) is job:
+                    seen.add(job.id)
+                    jobs.append(job)
+        return jobs
+
+    def is_busy(self, registry) -> bool:
+        """Anything running here — workers the tabs track (scans included, which never
+        reach the registry) or registry jobs (video uploads etc., which the tabs' own
+        `has_running_workers` does not all cover)."""
+        return self.has_running_workers() or bool(self.running_jobs(registry))
 
     def has_running_workers(self) -> bool:
         return any(

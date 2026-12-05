@@ -2,12 +2,13 @@
 
 The four-tab stack itself lives in Workspace; MainWindow keeps only app-global
 concerns: Settings, the library shortcut, window geometry, the Dock badge, the single
-shared AppState, and the cross-workspace same-project guard.
+shared AppState, the cross-workspace same-project guard, restoring the open tabs across
+restarts, and the ⏳/⏸/✅ marks that show which novel is being worked on.
 """
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, Qt, QUrl
+from PySide6.QtCore import QEvent, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
@@ -25,13 +26,22 @@ from PySide6.QtWidgets import (
 from noveltrans.config import AppConfig
 from noveltrans.gui import shortcuts
 from noveltrans.gui.dock import hide_dock_icon, show_dock_icon
+from noveltrans.gui.jobs import job_registry
 from noveltrans.gui.notify import clear_dock_badge
 from noveltrans.gui.settings_dialog import SettingsDialog
 from noveltrans.gui.style import VERTICAL_WORKSPACE_TABS_QSS
 from noveltrans.gui.workspace import Workspace
 from noveltrans.gui.workspace_tab_bar import WorkspaceTabBar
-from noveltrans.storage import AppState
+from noveltrans.storage import AppState, OpenTab
 
+# Prefixed to a workspace tab's label. In the text rather than as a tab icon: the vertical
+# bar paints `tabText` itself (workspace_tab_bar.py) and elides on the right, so a leading
+# mark shows in both orientations and survives elision with no painting changes.
+RUNNING_MARK = "⏳"
+PAUSED_MARK = "⏸"  # every job of the tab is paused
+DONE_MARK = "✅"  # finished since the user last clicked the tab
+# Polled as well as signalled: scans and video encodes never reach `job_registry`.
+BADGE_POLL_MS = 1000
 
 
 class MainWindow(QMainWindow):
@@ -74,6 +84,24 @@ class MainWindow(QMainWindow):
         self.workspaces.tabBar().setExpanding(False)
         self.workspaces.tabBar().setElideMode(Qt.TextElideMode.ElideRight)
 
+        # Tab restore: every change is saved at once (a crash must not lose the tabs);
+        # suppressed while restoring, and after shutdown — tearing the window down emits
+        # currentChanged per removed tab and would save a shrinking list.
+        self._restoring = False
+        # Running marks, per workspace: the plain (text, tooltip) the title logic set, what
+        # is on screen now, and "idle" / "running" / "done".
+        self._ws_labels: dict[Workspace, tuple[str, str]] = {}
+        self._ws_shown: dict[Workspace, tuple[str, str]] = {}
+        self._ws_state: dict[Workspace, str] = {}
+        self._job_registry = job_registry
+        # Connected AFTER setTabBar above: that call replaces the bar object.
+        bar = self.workspaces.tabBar()
+        bar.tabMoved.connect(self._save_open_tabs)
+        # tabBarClicked, not currentChanged: clicking the tab that is already current must
+        # clear its ✅ too, and that emits no currentChanged.
+        bar.tabBarClicked.connect(self._on_ws_tab_clicked)
+        self.workspaces.currentChanged.connect(self._save_open_tabs)
+
         # flat icon-style buttons: Settings, then "＋ new workspace".
         self.settings_button = QPushButton("⚙")
         self.settings_button.setObjectName("cornerButton")
@@ -110,8 +138,16 @@ class MainWindow(QMainWindow):
         self._apply_tab_orientation()
         self._build_menu()
 
-        # first workspace reopens the novel from the previous session (old behaviour)
-        self._add_workspace(reopen_last=True)
+        self._restore_tabs()
+
+        self._badge_timer = QTimer(self)
+        self._badge_timer.setInterval(BADGE_POLL_MS)
+        self._badge_timer.timeout.connect(self._refresh_running_badges)
+        self._badge_timer.start()
+        # Immediate updates on top of the poll. Deferred one turn: `register()` runs before
+        # the worker starts and before the tab stores the returned Job.
+        for signal in self._registry_signals():
+            signal.connect(self._schedule_badge_refresh)
 
         self.statusBar().showMessage("Sẵn sàng")
 
@@ -202,9 +238,14 @@ class MainWindow(QMainWindow):
         # scan/download paths announce the project after opening; claim it (always free
         # for a freshly-scanned novel). The picker path vetoes *before* opening instead.
         ws.project_opened.connect(lambda path, w=ws: self._claim_project(w, path))
+        # after the claim above, so the saved list sees the new owner
+        ws.project_opened.connect(self._save_open_tabs)
+        ws.tabs.currentChanged.connect(self._save_open_tabs)
 
         self._ws_counter += 1
-        index = self.workspaces.addTab(ws, f"Truyện {self._ws_counter}")
+        label = f"Truyện {self._ws_counter}"
+        self._ws_labels[ws] = (label, "")
+        index = self.workspaces.addTab(ws, label)
         close_button = QToolButton()
         close_button.setObjectName("tabCloseButton")
         close_button.setText("✕")
@@ -216,6 +257,7 @@ class MainWindow(QMainWindow):
         self.workspaces.setCurrentIndex(index)
         if reopen_last:
             ws.reopen_last_project()
+        self._save_open_tabs()
         return ws
 
     def _close_workspace(self, index: int) -> None:
@@ -233,13 +275,19 @@ class MainWindow(QMainWindow):
             )
             if answer != QMessageBox.StandardButton.Yes:
                 return
-        ws.shutdown()
-        self._release_workspace(ws)
-        self.workspaces.removeTab(index)
-        ws.deleteLater()
+        self._discard_workspace(ws)
         # never leave an empty window — reopen a fresh blank workspace, like a browser
         if self.workspaces.count() == 0:
             self._add_workspace()
+        self._save_open_tabs()
+
+    def _discard_workspace(self, ws: Workspace) -> None:
+        ws.shutdown()
+        self._release_workspace(ws)
+        self.workspaces.removeTab(self.workspaces.indexOf(ws))
+        for cache in (self._ws_labels, self._ws_shown, self._ws_state):
+            cache.pop(ws, None)
+        ws.deleteLater()
 
     def _set_ws_title(self, ws: Workspace, label: str) -> None:
         """Name a novel's tab, and make the part that doesn't fit reachable on hover.
@@ -253,8 +301,132 @@ class MainWindow(QMainWindow):
         index = self.workspaces.indexOf(ws)
         if index < 0 or not label:
             return  # keep the default "Truyện N" label until a novel actually loads
-        self.workspaces.setTabText(index, label)
-        self.workspaces.setTabToolTip(index, label)
+        self._ws_labels[ws] = (label, label)
+        self._render_ws_tab(ws)
+
+    # ------------------------------------------------------- tab restore
+
+    def _restore_tabs(self) -> None:
+        """Reopen the novels that were open last time, in order, on the same step.
+
+        Never resumes a job. Vanished and duplicate projects were already dropped by
+        `restorable_tabs`; one that still fails to open is dropped here, and a crash in
+        one project never stops the app from starting. Always leaves at least one tab.
+        """
+        saved = self.state.restorable_tabs()
+        if saved is None:
+            # state.json from before tab restore: the old single-novel behaviour
+            self._add_workspace(reopen_last=True)
+            self._save_open_tabs()
+            return
+        tabs, current = saved
+        self._restoring = True
+        try:
+            opened: list[tuple[int, Workspace]] = []
+            for position, tab in enumerate(tabs):
+                ws = self._add_workspace()
+                try:
+                    ok = ws.open_project(tab.path)
+                except Exception:  # noqa: BLE001 — one broken project must not block startup
+                    ok = False
+                if ok:
+                    ws.set_step(tab.step)
+                    opened.append((position, ws))
+                else:
+                    self._discard_workspace(ws)
+            if not opened:
+                self._add_workspace()
+            else:
+                target = opened[0][1]
+                for position, ws in opened:
+                    if position <= current:
+                        target = ws
+                self.workspaces.setCurrentWidget(target)
+                # the novel on screen, not the last one restored, is "the last project"
+                self.state.touch_project(target.current_project_path())
+        finally:
+            self._restoring = False
+        self._save_open_tabs()
+
+    def _snapshot_tabs(self) -> tuple[list[OpenTab], int]:
+        """Tabs with a novel, in display order; blank tabs are never restored."""
+        tabs: list[OpenTab] = []
+        current = 0
+        selected = self.workspaces.currentIndex()
+        for index in range(self.workspaces.count()):
+            ws = self.workspaces.widget(index)
+            path = ws.current_project_path() if isinstance(ws, Workspace) else ""
+            if not path:
+                continue
+            tabs.append(OpenTab(path, ws.current_step()))
+            if index <= selected:
+                current = len(tabs) - 1
+        return tabs, current
+
+    def _save_open_tabs(self, *_args) -> None:
+        if self._restoring or self._shut_down:
+            return
+        self.state.set_open_tabs(*self._snapshot_tabs())
+
+    # ------------------------------------------------------ running marks
+
+    def _registry_signals(self) -> tuple:
+        reg = self._job_registry
+        return (reg.job_added, reg.job_removed, reg.job_changed)
+
+    def _schedule_badge_refresh(self, *_args) -> None:
+        QTimer.singleShot(0, self._refresh_running_badges)
+
+    def _refresh_running_badges(self) -> None:
+        """Move each tab between idle → running → done and repaint the changed ones.
+
+        "done" means a run ended since the user last clicked the tab — finished, failed or
+        cancelled alike: the registry records no outcome. Running again overrides it.
+        """
+        if self._shut_down:
+            return
+        for index in range(self.workspaces.count()):
+            ws = self.workspaces.widget(index)
+            if not isinstance(ws, Workspace):
+                continue
+            previous = self._ws_state.get(ws, "idle")
+            if ws.is_busy(self._job_registry):
+                state = "running"
+            elif previous in ("running", "done"):
+                state = "done"
+            else:
+                state = "idle"
+            self._ws_state[ws] = state
+            self._render_ws_tab(ws)
+
+    def _on_ws_tab_clicked(self, index: int) -> None:
+        ws = self.workspaces.widget(index) if index >= 0 else None
+        if ws is not None and self._ws_state.get(ws) == "done":
+            self._ws_state[ws] = "idle"
+            self._render_ws_tab(ws)
+
+    def _render_ws_tab(self, ws: Workspace) -> None:
+        """Label + tooltip for `ws`: the plain title when idle — exactly as before marks
+        existed — or the title behind a mark, with a tooltip line saying why."""
+        index = self.workspaces.indexOf(ws)
+        if index < 0:
+            return
+        text, tip = self._ws_labels.get(ws, (self.workspaces.tabText(index), ""))
+        state = self._ws_state.get(ws, "idle")
+        if state == "running":
+            jobs = ws.running_jobs(self._job_registry)
+            mark = PAUSED_MARK if jobs and all(j.paused for j in jobs) else RUNNING_MARK
+            kinds = ", ".join(j.kind + (" (tạm dừng)" if j.paused else "") for j in jobs)
+            line = f"Đang chạy: {kinds}" if kinds else "Đang chạy"
+        elif state == "done":
+            mark, line = DONE_MARK, "Đã chạy xong — bấm vào tab để ẩn dấu"
+        else:
+            mark, line = "", ""
+        shown = (f"{mark} {text}", "\n".join(p for p in (tip, line) if p)) if mark else (text, tip)
+        if self._ws_shown.get(ws) != shown:
+            self._ws_shown[ws] = shown
+            self.workspaces.setTabText(index, shown[0])
+            self.workspaces.setTabToolTip(index, shown[1])
 
     # --------------------------------------------- same-project-open guard
 
@@ -359,6 +531,7 @@ class MainWindow(QMainWindow):
         library_dir.mkdir(parents=True, exist_ok=True)
         for index in range(self.workspaces.count()):
             self.workspaces.widget(index).populate_lists()
+        self._save_open_tabs()
 
     def _open_library(self) -> None:
         library_dir = self.config.library_dir
@@ -395,7 +568,14 @@ class MainWindow(QMainWindow):
         """
         if self._shut_down:
             return
+        self._save_open_tabs()  # before the flag: after it, saving is switched off
         self._shut_down = True
+        self._badge_timer.stop()
+        for signal in self._registry_signals():
+            try:
+                signal.disconnect(self._schedule_badge_refresh)
+            except (RuntimeError, TypeError):
+                pass
         if self._notifier is not None:
             self._notifier.stop()
         if self.isVisible():
@@ -413,6 +593,7 @@ class MainWindow(QMainWindow):
             # Hide, never shut down: `ws.shutdown()` cancels and joins every worker,
             # which is the exact opposite of "keep running in the menu bar".
             event.ignore()
+            self._save_open_tabs()
             self.hide()
             # Only reached when a tray icon actually installed, so there is always a
             # menu-bar item left to get back in through. Dropping the Dock tile without
