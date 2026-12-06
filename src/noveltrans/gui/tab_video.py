@@ -130,6 +130,10 @@ class VideoTab(QWidget):
         self._render_after_tags = False  # auto-generate tags, then start the render
         # rows waiting on auto-generated tags before an upload (None when not waiting)
         self._upload_rows_after_tags: list | None = None
+        # Per-run bookkeeping for the upload finish message: part labels in request order,
+        # and the (label, reason) of each part that failed.
+        self._upload_labels: list[str] = []
+        self._upload_errors: list[tuple[str, str]] = []
         # guards the "Trạng thái" / "Đã tải lên" checkbox handlers while the table is
         # being repopulated
         self._suppress_status_toggle = False
@@ -1049,6 +1053,25 @@ class VideoTab(QWidget):
         menu = QMenu(self)
         render_action = menu.addAction("Tạo video")
         render_action.triggered.connect(lambda: self._render_selected_parts(selected_windows))
+        menu.addSeparator()
+
+        # Upload only what the selection can actually send: rendered, not yet published.
+        # The rest are left out, and the label says how many of the selection went up.
+        selected_nums = {w.first_num for w in selected_windows}
+        uploadable = self._pending_upload_rows(only_first_nums=selected_nums)
+        upload_label = f"⬆️ Tải lên YouTube ({len(uploadable)}/{len(selected_windows)} phần)"
+        upload_action = menu.addAction(upload_label)
+        upload_busy = self._upload_worker is not None and self._upload_worker.isRunning()
+        upload_action.setEnabled(bool(uploadable) and not upload_busy)
+        if upload_busy:
+            upload_action.setToolTip("Đang có phiên tải lên chạy.")
+        elif not uploadable:
+            upload_action.setToolTip(
+                "Các phần đã chọn chưa render, hoặc đã tải lên — chỉ tải phần đã tạo video."
+            )
+        upload_action.triggered.connect(
+            lambda: self._upload_selected_parts(selected_nums)
+        )
         menu.addSeparator()
         # Not for the source edition: `video_manual_windows.json` is keyed by CHAPTER
         # number, while these windows are keyed by release ordinal. Writing one into the
@@ -4396,13 +4419,16 @@ class VideoTab(QWidget):
 
     # ------------------------------------------------------ upload to YouTube
 
-    def _pending_upload_rows(self) -> list:
+    def _pending_upload_rows(self, only_first_nums: set[int] | None = None) -> list:
         """The parts that are rendered and not yet uploaded, as (window, label, num, whole).
 
         Rendered-but-not-uploaded is the whole selection rule: a part with no `.mp4` has
         nothing to send, and one already `published` must never go up twice. Parts left
         `⚠️ Dở dang` by an interrupted run are excluded too — they need a human, and the
         core module would refuse them anyway.
+
+        `only_first_nums`, when given, narrows the queue to those parts (the right-click
+        selection); `None` means every part in the current view.
         """
         if self.project is None:
             return []
@@ -4414,6 +4440,8 @@ class VideoTab(QWidget):
         total = len(windows)
         rows = []
         for i, window in enumerate(windows):
+            if only_first_nums is not None and window.first_num not in only_first_nums:
+                continue
             whole_novel = total == 1 and mode == "all"
             part_num = None if whole_novel else self._part_number(window)
             path = self._part_output_path(window, whole_novel=whole_novel)
@@ -4478,6 +4506,16 @@ class VideoTab(QWidget):
                 "Tải lên YouTube",
                 "Không có phần nào để tải lên (chưa tạo video, hoặc đã tải lên hết).",
             )
+            return
+        self._launch_upload_after_tags(rows)
+
+    def _upload_selected_parts(self, first_nums: set[int]) -> None:
+        """Right-click upload: send just the selected parts that are ready to go."""
+        if self.project is None:
+            return
+        rows = self._pending_upload_rows(only_first_nums=first_nums)
+        if not rows:
+            self.status_label.setText("Không có phần nào trong lựa chọn để tải lên.")
             return
         self._launch_upload_after_tags(rows)
 
@@ -4716,6 +4754,8 @@ class VideoTab(QWidget):
         if confirm != QMessageBox.StandardButton.Yes:
             return
 
+        self._upload_labels = [r.label for r in requests]
+        self._upload_errors = []
         self._upload_worker = YouTubeUploadWorker(requests, self)
         self._upload_worker.progress.connect(self._on_upload_progress)
         self._upload_worker.part_done.connect(self._on_upload_part_done)
@@ -4747,6 +4787,9 @@ class VideoTab(QWidget):
             self.status_label.setText(f"⬆️ ({done}/{total}) {message}")
 
     def _on_upload_part_done(self, index: int, url: str, error: str) -> None:
+        if error:
+            label = self._upload_labels[index] if index < len(self._upload_labels) else ""
+            self._upload_errors.append((label or f"phần {index + 1}", error))
         # Refresh as each part lands so the "Đã tải lên" column tracks reality during a
         # long run, not only at the end.
         self._refresh_video_list()
@@ -4769,6 +4812,14 @@ class VideoTab(QWidget):
             )
         else:
             self.status_label.setText("Không tải lên được phần nào.")
+        if self._upload_errors:
+            # Name each failed part and why, so the user can tell which ones to retry.
+            detail = "\n".join(f"• {label}: {reason}" for label, reason in self._upload_errors)
+            QMessageBox.warning(
+                self,
+                "Tải lên YouTube — phần lỗi",
+                f"{len(self._upload_errors)} phần không tải lên được:\n\n{detail}",
+            )
 
     def _on_upload_failed(self, message: str) -> None:
         self._reset_upload_ui()
