@@ -59,6 +59,7 @@ def _import_adapters() -> None:
         medoctruyen,
         metruyenchu,
         novel543,
+        novelscomtw,
         pinellianovel,
         shuba69,
         sto9,
