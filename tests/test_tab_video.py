@@ -924,11 +924,11 @@ class TestSplitMergeParts:
         tab = self._tab_on_project(tmp_path, path)
         menu = self._menu_for(tab, monkeypatch, 0)
         assert [a.text for a in menu.actions] == [
-            "Tạo video", "Tách phần…", "Đổi số phần…",
+            "Tạo video", "⬆️ Tải lên YouTube (0/1 phần)", "Tách phần…", "Đổi số phần…",
             "Đánh dấu \"Đã tạo\"", "Đánh dấu \"Chưa tạo\"",
             "Đánh dấu \"Đã tải lên\"", "Đánh dấu \"Chưa tải lên\"",
         ]
-        assert menu.actions[0].enabled and menu.actions[1].enabled
+        assert menu.actions[0].enabled and menu.actions[2].enabled
         tab.shutdown()
 
     def test_two_adjacent_rows_offer_an_enabled_merge(
@@ -945,11 +945,11 @@ class TestSplitMergeParts:
         )
         menu = self._menu_for(tab, monkeypatch, 0)
         assert [a.text for a in menu.actions] == [
-            "Tạo video", "Gộp 2 phần liền kề",
+            "Tạo video", "⬆️ Tải lên YouTube (0/2 phần)", "Gộp 2 phần liền kề",
             "Đánh dấu \"Đã tạo\"", "Đánh dấu \"Chưa tạo\"",
             "Đánh dấu \"Đã tải lên\"", "Đánh dấu \"Chưa tải lên\"",
         ]
-        assert menu.actions[0].enabled and menu.actions[1].enabled
+        assert menu.actions[0].enabled and menu.actions[2].enabled
         tab.shutdown()
 
     def test_split_off_the_last_n_chapters(
@@ -2040,6 +2040,123 @@ class TestYouTubeUploadUi:
         tab._start_upload()  # nothing rendered
         assert shown
         assert tab._upload_worker is None
+        tab.shutdown()
+
+    class _RecordingMenu:
+        """Stands in for QMenu: records each action so a test can find and fire it."""
+
+        instances: list = []
+
+        def __init__(self, parent=None):
+            self.actions = []
+            TestYouTubeUploadUi._RecordingMenu.instances.append(self)
+
+        def addAction(self, text):
+            action = TestSplitMergeParts._FakeAction(text)
+            self.actions.append(action)
+            return action
+
+        def addSeparator(self):
+            pass
+
+        def exec(self, pos):
+            pass
+
+    def _selection_menu(self, tab, monkeypatch, rows):
+        """Right-click the first of `rows` with all of `rows` selected; return the menu."""
+        from PySide6.QtCore import QItemSelectionModel
+
+        self._RecordingMenu.instances.clear()
+        monkeypatch.setattr("noveltrans.gui.tab_video.QMenu", self._RecordingMenu)
+        tab.video_list.clearSelection()
+        for r in rows:
+            tab.video_list.selectionModel().select(
+                tab.video_list.model().index(r, 0),
+                QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows,
+            )
+        pos = self._row_pos_for(tab, rows[0])
+        tab._on_video_list_context_menu(pos)
+        return self._RecordingMenu.instances[-1]
+
+    def _row_pos_for(self, tab, row):
+        from PySide6.QtCore import QPoint
+
+        return QPoint(10, tab.video_list.rowViewportPosition(row) + 5)
+
+    def _upload_action(self, menu):
+        return next(a for a in menu.actions if a.text.startswith("⬆️ Tải lên YouTube"))
+
+    def test_context_menu_upload_sends_only_the_rendered_selected_parts(
+        self, qapp, tmp_path, library_dir, sample_meta, sample_refs, monkeypatch
+    ):
+        tab = self._tab_on_project(tmp_path, self._project_with_audio(
+            library_dir, sample_meta, sample_refs))
+        tab.tags_edit.setPlainText("tag một")
+        window_0, _ = self._render_part(tab, 0)
+        self._render_part(tab, 2)  # part 3 is rendered but NOT selected
+        # rows 0 (rendered, selected), 1 (not rendered, selected)
+        menu = self._selection_menu(tab, monkeypatch, [0, 1])
+
+        action = self._upload_action(menu)
+        assert action.text == "⬆️ Tải lên YouTube (1/2 phần)"
+        assert action.enabled
+
+        sent = []
+        monkeypatch.setattr(tab, "_launch_upload_after_tags", lambda rows: sent.append(rows))
+        action.trigger()
+        assert [w for w, _l, _n, _whole in sent[0]] == [window_0]
+        tab.shutdown()
+
+    def test_context_menu_upload_is_disabled_when_nothing_in_the_selection_is_ready(
+        self, qapp, tmp_path, library_dir, sample_meta, sample_refs, monkeypatch
+    ):
+        tab = self._tab_on_project(tmp_path, self._project_with_audio(
+            library_dir, sample_meta, sample_refs))
+        menu = self._selection_menu(tab, monkeypatch, [0, 1])  # nothing rendered
+
+        action = self._upload_action(menu)
+        assert action.text == "⬆️ Tải lên YouTube (0/2 phần)"
+        assert not action.enabled
+        assert "chưa render" in action.tooltip
+        tab.shutdown()
+
+    def test_context_menu_upload_is_disabled_while_an_upload_runs(
+        self, qapp, tmp_path, library_dir, sample_meta, sample_refs, monkeypatch
+    ):
+        tab = self._tab_on_project(tmp_path, self._project_with_audio(
+            library_dir, sample_meta, sample_refs))
+        self._render_part(tab, 0)
+
+        class _Running:
+            def isRunning(self):
+                return True
+
+        tab._upload_worker = _Running()
+        menu = self._selection_menu(tab, monkeypatch, [0])
+        action = self._upload_action(menu)
+        assert not action.enabled
+        assert "Đang có phiên tải lên" in action.tooltip
+        tab._upload_worker = None
+        tab.shutdown()
+
+    def test_failed_parts_are_named_with_their_reason_when_the_run_ends(
+        self, qapp, tmp_path, library_dir, sample_meta, sample_refs, monkeypatch
+    ):
+        from PySide6.QtWidgets import QMessageBox
+
+        tab = self._tab_on_project(tmp_path, self._project_with_audio(
+            library_dir, sample_meta, sample_refs))
+        tab._upload_labels = ["Phần 1", "Phần 2"]
+        tab._upload_errors = []
+        warned = []
+        monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: warned.append(a))
+
+        tab._on_upload_part_done(0, "https://youtu.be/x", "")  # success: not an error
+        tab._on_upload_part_done(1, "", "Studio không phản hồi")
+        tab._on_upload_finished(1, 1)
+
+        assert tab._upload_errors == [("Phần 2", "Studio không phản hồi")]
+        assert warned and "Phần 2: Studio không phản hồi" in warned[0][2]
         tab.shutdown()
 
     def test_launch_upload_builds_and_starts_a_worker(
