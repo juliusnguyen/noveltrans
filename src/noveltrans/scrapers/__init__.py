@@ -55,6 +55,7 @@ def _import_adapters() -> None:
         bookqq,
         bqg5,
         giatocvuongtai,
+        gqxsw,
         ixdzs,
         medoctruyen,
         metruyenchu,
