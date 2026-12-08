@@ -6,21 +6,29 @@ Full TOC:     POST /novel/clist/ {bid} -> JSON
 
 Chapter pages sit behind a trivial JS challenge: the first response embeds a
 token and reloads itself with ?challenge=<token>, which sets a session cookie.
+
+The origin intermittently answers a chapter with an empty 200 and the CDN caches it,
+so the bare URL then stays empty (seen on /read/664508/p91, p943, p944). Any extra
+query string bypasses that cache entry; a fresh one per try also dodges a busted URL
+that itself got an empty response cached.
 """
 
 from __future__ import annotations
 
 import re
+import time
 from urllib.parse import urlparse
 
 from bs4 import BeautifulSoup
 
-from noveltrans.errors import ScrapeError
+from noveltrans.errors import RateLimitedError, ScrapeError
 from noveltrans.models import ChapterRef, NovelMeta
 from noveltrans.scrapers import register
 from noveltrans.scrapers.base import Http2Client, HttpClient, SiteAdapter
 
 _CHALLENGE_RE = re.compile(r'token = "([^"]+)"')
+# Pause before each cache-busted retry of an empty chapter page.
+_EMPTY_RETRY_WAITS = (0.0, 3.0, 8.0)
 
 
 @register
@@ -39,12 +47,16 @@ class IxdzsAdapter(SiteAdapter):
             client = Http2Client.wrap(client)
         super().__init__(client)
 
-    def _get_html(self, url: str) -> str:
-        """GET a page, transparently solving the ?challenge= redirect."""
-        html = self.client.get_html(url)
+    def _get_html(self, url: str, params: dict[str, str] | None = None) -> str:
+        """GET a page, transparently solving the ?challenge= redirect.
+
+        `params` go on every request, the challenge reload included.
+        """
+        params = dict(params or {})
+        html = self.client.get_html(url, params=params or None)
         match = _CHALLENGE_RE.search(html)
         if match and "正在验证" in html:
-            html = self.client.get_html(url, params={"challenge": match.group(1)})
+            html = self.client.get_html(url, params={**params, "challenge": match.group(1)})
             if _CHALLENGE_RE.search(html) and "正在验证" in html:
                 raise ScrapeError("Could not pass the site's browser verification", url)
         return html
@@ -102,7 +114,19 @@ class IxdzsAdapter(SiteAdapter):
         return refs
 
     def fetch_chapter(self, ref: ChapterRef) -> str:
-        soup = BeautifulSoup(self._get_html(ref.url), "lxml")
+        html = self._get_html(ref.url)
+        for wait in _EMPTY_RETRY_WAITS:
+            if html.strip():
+                break
+            # Empty page cached for this exact URL: bust it with a fresh throwaway param.
+            self._status(f"Trang chương rỗng — thử lại: {ref.title}")
+            time.sleep(wait)
+            html = self._get_html(ref.url, params={"_": str(time.time_ns())})
+        if not html.strip():
+            # Treated like throttling so the download worker waits and tries again
+            # instead of failing the chapter outright.
+            raise RateLimitedError("Server returned an empty chapter page", ref.url)
+        soup = BeautifulSoup(html, "lxml")
         container = soup.select_one(self.SEL_CONTENT)
         if container is None:
             raise ScrapeError("Chapter content not found — page layout may have changed", ref.url)
