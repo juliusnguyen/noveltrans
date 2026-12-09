@@ -924,11 +924,13 @@ class TestSplitMergeParts:
         tab = self._tab_on_project(tmp_path, path)
         menu = self._menu_for(tab, monkeypatch, 0)
         assert [a.text for a in menu.actions] == [
-            "Tạo video", "⬆️ Tải lên YouTube (0/1 phần)", "Tách phần…", "Đổi số phần…",
+            "Tạo video", "⬆️ Tải lên YouTube (0/1 phần)",
+            "🖼️ Cập nhật ảnh bìa (0/1 phần)", "✏️ Cập nhật tiêu đề (0/1 phần)",
+            "Tách phần…", "Đổi số phần…",
             "Đánh dấu \"Đã tạo\"", "Đánh dấu \"Chưa tạo\"",
             "Đánh dấu \"Đã tải lên\"", "Đánh dấu \"Chưa tải lên\"",
         ]
-        assert menu.actions[0].enabled and menu.actions[2].enabled
+        assert menu.actions[0].enabled and menu.actions[4].enabled
         tab.shutdown()
 
     def test_two_adjacent_rows_offer_an_enabled_merge(
@@ -945,11 +947,13 @@ class TestSplitMergeParts:
         )
         menu = self._menu_for(tab, monkeypatch, 0)
         assert [a.text for a in menu.actions] == [
-            "Tạo video", "⬆️ Tải lên YouTube (0/2 phần)", "Gộp 2 phần liền kề",
+            "Tạo video", "⬆️ Tải lên YouTube (0/2 phần)",
+            "🖼️ Cập nhật ảnh bìa (0/2 phần)", "✏️ Cập nhật tiêu đề (0/2 phần)",
+            "Gộp 2 phần liền kề",
             "Đánh dấu \"Đã tạo\"", "Đánh dấu \"Chưa tạo\"",
             "Đánh dấu \"Đã tải lên\"", "Đánh dấu \"Chưa tải lên\"",
         ]
-        assert menu.actions[0].enabled and menu.actions[2].enabled
+        assert menu.actions[0].enabled and menu.actions[4].enabled
         tab.shutdown()
 
     def test_split_off_the_last_n_chapters(
@@ -6467,3 +6471,119 @@ class TestInsertedChapterNotice:
         tab._maybe_prompt_inserted_parts()
         assert "đã tải lên YouTube" in shown["question"][0]
         assert rendered == [{video}]
+
+
+class TestRightClickCoverTitle:
+    """Right-click "Cập nhật ảnh bìa" / "Cập nhật tiêu đề" on a multi-selection of parts."""
+
+    _tab = TestDisplayTitleUi._tab
+    _project = TestDisplayTitleUi._project
+
+    class _Menu:
+        """Stands in for QMenu: records its actions so a test can find and fire them."""
+
+        instances: list = []
+
+        def __init__(self, parent=None):
+            self.actions = []
+            TestRightClickCoverTitle._Menu.instances.append(self)
+
+        def addAction(self, text):
+            action = TestSplitMergeParts._FakeAction(text)
+            self.actions.append(action)
+            return action
+
+        def addSeparator(self):
+            pass
+
+        def exec(self, pos):
+            pass
+
+    class _Worker:
+        def isRunning(self):
+            return True
+
+    def _published(self, tab, index, title):
+        from noveltrans.youtube_upload import STATE_PUBLISHED, write_upload_state
+
+        window = tab._windows_for_current_selection()[index]
+        out = tab._part_output_path(window, whole_novel=False)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"fake mp4")
+        (out.parent / (out.stem + ".title.txt")).write_text(title + "\n", encoding="utf-8")
+        write_upload_state(out, status=STATE_PUBLISHED, video_id=f"vid{index:08d}", title=title)
+        return window
+
+    def _menu(self, tab, monkeypatch, rows):
+        from PySide6.QtCore import QItemSelectionModel, QPoint
+
+        self._Menu.instances.clear()
+        monkeypatch.setattr("noveltrans.gui.tab_video.QMenu", self._Menu)
+        tab.video_list.clearSelection()
+        for r in rows:
+            tab.video_list.selectionModel().select(
+                tab.video_list.model().index(r, 0),
+                QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows,
+            )
+        pos = QPoint(10, tab.video_list.rowViewportPosition(rows[0]) + 5)
+        tab._on_video_list_context_menu(pos)
+        return self._Menu.instances[-1]
+
+    @staticmethod
+    def _action(menu, prefix):
+        return next(a for a in menu.actions if a.text.startswith(prefix))
+
+    def test_title_rows_honour_the_selection(
+        self, qapp, tmp_path, library_dir, sample_meta, sample_refs
+    ):
+        tab = self._tab(tmp_path, self._project(library_dir, sample_meta, sample_refs))
+        name = tab.project.meta.display_name()
+        window = self._published(tab, 0, f"{name} - Phần 1")
+        tab._set_combo(tab.title_order_combo, "part_first")
+        assert len(tab._title_update_rows(only_first_nums={window.first_num})) == 1
+        assert tab._title_update_rows(only_first_nums={window.first_num + 999}) == []
+        tab.shutdown()
+
+    def test_menu_counts_only_the_eligible_selected_parts(
+        self, qapp, tmp_path, library_dir, sample_meta, sample_refs, monkeypatch
+    ):
+        tab = self._tab(tmp_path, self._project(library_dir, sample_meta, sample_refs))
+        name = tab.project.meta.display_name()
+        self._published(tab, 0, f"{name} - Phần 1")
+        tab._set_combo(tab.title_order_combo, "part_first")
+        menu = self._menu(tab, monkeypatch, [0])
+        title = self._action(menu, "✏️ Cập nhật tiêu đề")
+        assert title.text == "✏️ Cập nhật tiêu đề (1/1 phần)"
+        assert title.enabled
+        cover = self._action(menu, "🖼️ Cập nhật ảnh bìa")
+        assert cover.text == "🖼️ Cập nhật ảnh bìa (0/1 phần)"
+        assert not cover.enabled
+        tab.shutdown()
+
+    def test_hand_written_title_is_kept_and_counted(
+        self, qapp, tmp_path, library_dir, sample_meta, sample_refs, monkeypatch
+    ):
+        tab = self._tab(tmp_path, self._project(library_dir, sample_meta, sample_refs))
+        self._published(tab, 0, "Bản đặc biệt - Phần 1")
+        tab._set_combo(tab.title_order_combo, "part_first")
+        window = tab._windows_for_current_selection()[0]
+        assert tab._handwritten_title_count({window.first_num}) == 1
+        menu = self._menu(tab, monkeypatch, [0])
+        title = self._action(menu, "✏️ Cập nhật tiêu đề")
+        assert title.text == "✏️ Cập nhật tiêu đề (0/1 phần)"
+        assert not title.enabled
+        tab.shutdown()
+
+    def test_both_actions_grey_out_while_a_worker_runs(
+        self, qapp, tmp_path, library_dir, sample_meta, sample_refs, monkeypatch
+    ):
+        tab = self._tab(tmp_path, self._project(library_dir, sample_meta, sample_refs))
+        name = tab.project.meta.display_name()
+        self._published(tab, 0, f"{name} - Phần 1")
+        tab._set_combo(tab.title_order_combo, "part_first")
+        tab._thumbnail_worker = self._Worker()
+        menu = self._menu(tab, monkeypatch, [0])
+        assert not self._action(menu, "✏️ Cập nhật tiêu đề").enabled
+        assert not self._action(menu, "🖼️ Cập nhật ảnh bìa").enabled
+        tab._thumbnail_worker = None
+        tab.shutdown()
