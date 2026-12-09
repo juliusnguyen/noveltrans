@@ -1073,6 +1073,50 @@ class VideoTab(QWidget):
             lambda: self._upload_selected_parts(selected_nums)
         )
         menu.addSeparator()
+
+        # Covers and titles for just these parts. Both go through the same `_launch_*`
+        # guards as the toolbar buttons, so the busy check here is only for the greying.
+        cover_rows = self._thumbnail_update_rows(only_first_nums=selected_nums)
+        title_rows = self._title_update_rows(only_first_nums=selected_nums)
+        kept = self._handwritten_title_count(selected_nums)
+        update_busy = any(
+            w is not None and w.isRunning()
+            for w in (self._upload_worker, self._thumbnail_worker, self._title_worker)
+        )
+        total_sel = len(selected_windows)
+
+        cover_action = menu.addAction(
+            f"🖼️ Cập nhật ảnh bìa ({len(cover_rows)}/{total_sel} phần)"
+        )
+        cover_action.setEnabled(bool(cover_rows) and not update_busy)
+        if update_busy:
+            cover_action.setToolTip("Đang có phiên tải lên hoặc cập nhật chạy.")
+        elif not cover_rows:
+            cover_action.setToolTip(
+                "Các phần đã chọn chưa tải lên YouTube, hoặc chưa có ảnh bìa."
+            )
+        cover_action.triggered.connect(
+            lambda: self._update_thumbnails_for_parts(selected_nums)
+        )
+
+        title_action = menu.addAction(
+            f"✏️ Cập nhật tiêu đề ({len(title_rows)}/{total_sel} phần)"
+        )
+        title_action.setEnabled(bool(title_rows) and not update_busy)
+        if update_busy:
+            title_action.setToolTip("Đang có phiên tải lên hoặc cập nhật chạy.")
+        elif not title_rows:
+            title_action.setToolTip(
+                "Các phần đã chọn chưa tải lên YouTube, hoặc tiêu đề đã đúng."
+            )
+        elif kept:
+            title_action.setToolTip(
+                f"{kept} phần có tiêu đề tự đặt sẽ được giữ nguyên."
+            )
+        title_action.triggered.connect(
+            lambda: self._update_titles_for_parts(selected_nums)
+        )
+        menu.addSeparator()
         # Not for the source edition: `video_manual_windows.json` is keyed by CHAPTER
         # number, while these windows are keyed by release ordinal. Writing one into the
         # other's map would silently reshape the chapter plan — a "split" of releases 1-10
@@ -5224,7 +5268,7 @@ class VideoTab(QWidget):
 
     # ------------------------------------------ cập nhật tiêu đề trên YouTube
 
-    def _title_update_rows(self) -> list:
+    def _title_update_rows(self, only_first_nums: set[int] | None = None) -> list:
         """Parts whose video on the channel is titled differently from what we'd write now.
 
         The pair is (window, label, whole, title). The comparison is against the title
@@ -5257,6 +5301,8 @@ class VideoTab(QWidget):
         total = len(windows)
         rows = []
         for window in windows:
+            if only_first_nums is not None and window.first_num not in only_first_nums:
+                continue
             whole_novel = total == 1 and mode == "all"
             path = self._part_output_path(window, whole_novel=whole_novel)
             if not uploaded_video_id(path):
@@ -5274,6 +5320,65 @@ class VideoTab(QWidget):
             label = "Toàn bộ" if whole_novel else f"Phần {part_num}"
             rows.append((window, label, whole_novel, target))
         return rows
+
+    def _handwritten_title_count(self, first_nums: set[int]) -> int:
+        """How many uploaded parts in `first_nums` carry a title we did not generate.
+
+        These are the parts `_title_update_rows` deliberately leaves alone; the menu
+        reports the count so a lower `n/m` never reads as a bug.
+        """
+        if self.project is None:
+            return 0
+        from noveltrans.rename import is_generated_title
+        from noveltrans.youtube_upload import read_upload_state, uploaded_video_id
+
+        meta = self.project.meta
+        name = meta.display_name()
+        known = (meta.display_title, meta.translated_title, meta.title)
+        windows = self._windows_for_current_selection()
+        mode = self.video_mode.currentData()
+        total = len(windows)
+        count = 0
+        for window in windows:
+            if window.first_num not in first_nums:
+                continue
+            whole_novel = total == 1 and mode == "all"
+            path = self._part_output_path(window, whole_novel=whole_novel)
+            if not uploaded_video_id(path):
+                continue
+            current = (
+                str(read_upload_state(path).get("title") or "").strip()
+                or self._read_sidecar(window, whole_novel, ".title.txt")
+            )
+            if not is_generated_title(current, name, known):
+                count += 1
+        return count
+
+    def _update_titles_for_parts(self, first_nums: set[int]) -> None:
+        """Right-click: push titles for just the selected parts."""
+        rows = self._title_update_rows(only_first_nums=first_nums)
+        if not rows:
+            QMessageBox.information(
+                self,
+                "Cập nhật tiêu đề",
+                "Các phần đã chọn không cần đổi tiêu đề (chưa tải lên YouTube, tiêu đề "
+                "đã đúng, hoặc tiêu đề do bạn tự đặt).",
+            )
+            return
+        self._launch_title_update(rows)
+
+    def _update_thumbnails_for_parts(self, first_nums: set[int]) -> None:
+        """Right-click: push covers for just the selected parts."""
+        rows = self._thumbnail_update_rows(only_first_nums=first_nums)
+        if not rows:
+            QMessageBox.information(
+                self,
+                "Cập nhật ảnh bìa",
+                "Các phần đã chọn không có ảnh bìa để cập nhật (chưa tải lên YouTube, "
+                "hoặc chưa có ảnh bìa).",
+            )
+            return
+        self._launch_thumbnail_update(rows)
 
     def _start_title_update(self) -> None:
         """Push the current title onto every already-uploaded part that needs it."""
@@ -5411,7 +5516,7 @@ class VideoTab(QWidget):
 
     # ------------------------------------------- cập nhật ảnh bìa trên YouTube
 
-    def _thumbnail_update_rows(self) -> list:
+    def _thumbnail_update_rows(self, only_first_nums: set[int] | None = None) -> list:
         """Parts with a video on the channel AND a cover to push, as (window, label, whole).
 
         Eligibility is `uploaded_video_id()`, deliberately not `is_published()`: a
@@ -5428,7 +5533,9 @@ class VideoTab(QWidget):
         mode = self.video_mode.currentData()
         total = len(windows)
         rows = []
-        for i, window in enumerate(windows):
+        for window in windows:
+            if only_first_nums is not None and window.first_num not in only_first_nums:
+                continue
             whole_novel = total == 1 and mode == "all"
             path = self._part_output_path(window, whole_novel=whole_novel)
             if not uploaded_video_id(path):
@@ -5523,11 +5630,19 @@ class VideoTab(QWidget):
             else ""
         )
         already = f"\n{fresh} phần đã dùng đúng ảnh bìa này rồi (sẽ đẩy lại)." if fresh else ""
+        # A renumbered part's .jpg still prints the old "PHẦN N" — pushing it re-publishes that.
+        renumbered = sum(1 for (w, _label, _wn) in rows if w.first_num in self._part_offsets)
+        stale = (
+            f"\n⚠️ {renumbered} phần đã đổi số nhưng ảnh bìa vẫn in số cũ — "
+            "hãy “Tạo lại ảnh bìa” trước nếu muốn số mới."
+            if renumbered
+            else ""
+        )
         confirm = QMessageBox.question(
             self,
             "Cập nhật ảnh bìa",
             f"Sẽ đổi ảnh bìa của {len(requests)} video đã đăng trên kênh:\n"
-            f"{names}{more}{already}{warn}\n\n"
+            f"{names}{more}{already}{stale}{warn}\n\n"
             "Một cửa sổ Chrome sẽ mở ra và tự thao tác — đừng dùng nó khi đang chạy. "
             "Tiếp tục?",
         )
