@@ -192,3 +192,12 @@ Theo kế hoạch tách lớp của skill `nano-banana-live2d` (tóc sau/tóc d�
 ### Prompt xóa tóc mái (gửi kèm `edit/head_crop.png`) → `edit/bangs_removed_edit.png`
 
 > Edit this full image. Change ONLY the front bangs: remove the thin black fringe strands that hang down over her forehead and temples between the wolf mask and her eyebrows, and paint clean smooth forehead skin there instead, with the same skin tone and soft cel shading, as the bald forehead layer of a Live2D rig. Keep the eyebrows, the wolf mask, and the side hair framing the face exactly as they are. STRICT PRESERVATION: everything else must stay pixel-identical: same canvas size, framing, scale and position; same eyes, glasses, nose, mouth, face outline, wolf mask, clothing, green background, colours, lineart and shading. Do not move, redraw or re-frame anything except the bangs. Output the full edited image at the same size.
+
+## Demo nói theo audio và phụ đề: `demo_ngoc_huyen.mp4`
+
+- `demo_talk.py` tổng hợp một đoạn kể chuyện ngắn bằng VieNeu (giọng "Ngọc Huyền"), từng câu một nên mốc thời gian của mỗi câu là chính xác, rồi dựng avatar theo audio:
+  - Miệng: âm lượng RMS mỗi khung hình → `mOpen` (có ngưỡng chặn tiếng ồn).
+  - Đầu nhún khi nói: nhịp nhún của runtime cộng một nhịp gật nhẹ theo âm tiết được nhấn (`energy` = mức âm vượt trung bình gần đó).
+  - Ngắt câu (hết mỗi phụ đề): ngẫu nhiên gật đầu (`nod` của runtime) hoặc liếc sang một bên trong lúc ngắt, đầu quay theo một phần (`Motion.glance`).
+  - Phụ đề gắn vào video để kiểm tra khớp thời gian.
+- Tạo lại: `.venv/bin/python design/avatar/demo_talk.py design/avatar/rig design/avatar/demo_ngoc_huyen.mp4`

@@ -189,14 +189,23 @@ class Motion:
         self.motion: tuple[str, float] | None = None
         self.random_motions = random_motions
         self.next_motion = self.rng.uniform(8, 16)
+        self.glance_until = -1.0
+
+    def glance(self, x: float, y: float, seconds: float) -> None:
+        """Look away to (x, y) (-1..1) for a while, the head turning a little with it,
+        e.g. during the pause between two sentences."""
+        self.look = {"next": self.t + seconds, "x": x, "y": y}
+        self.glance_until = self.t + seconds
 
     def play(self, name: str) -> None:
         """Start a motion now (ignored while another one is playing)."""
         if self.motion is None:
             self.motion = (name, self.t)
 
-    def step(self, dt: float, talking: bool = False, mouth: float = 0.0) -> Pose:
-        """Advance by dt. mouth is the mouth-open target 0..1 (e.g. from the audio level)."""
+    def step(self, dt: float, talking: bool = False, mouth: float = 0.0,
+             energy: float = 0.0) -> Pose:
+        """Advance by dt. mouth is the mouth-open target 0..1 and energy the loudness
+        of the current syllable 0..1 (both e.g. from the audio level)."""
         self.t += dt
         t, rng, P = self.t, self.rng, self.P
         TG = {
@@ -213,7 +222,12 @@ class Motion:
         TG["eby"] = self.look["y"] + TG["ay"] * 0.5
         TG["mOpen"] = mouth
         if talking:
-            TG["ay"] += 0.07 * math.sin(t * 5.3)
+            # the runtime's talking bob, plus a small dip on stressed syllables
+            TG["ay"] += 0.07 * math.sin(t * 5.3) - 0.08 * energy
+        if t < self.glance_until:
+            # looking away: the head follows the eyes part of the way
+            TG["ax"] += 0.3 * self.look["x"]
+            TG["ay"] += 0.15 * self.look["y"]
 
         # motions
         if self.random_motions and self.motion is None and t > self.next_motion:
