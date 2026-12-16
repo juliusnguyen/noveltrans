@@ -457,8 +457,11 @@ def build_vtuber_ass(
         "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, "
         "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
         # titles sit on translucent boxes (BorderStyle 3: the outline is the box padding)
-        f"Style: Novel,{font_name},{lay.novel_font_px},&H00FFFFFF,&H00FFFFFF,&H70100C18,"
-        f"&H70100C18,1,0,0,0,100,100,0,0,3,{round(height * 0.006)},0,7,0,0,0,1\n"
+        # the novel title: BorderStyle 4 = one box (BackColour) around the whole event,
+        # both lines and the drawn brackets, padded by the outline width; the glyph
+        # outline itself is transparent
+        f"Style: Novel,{font_name},{lay.novel_font_px},&H00FFFFFF,&H00FFFFFF,&HFF000000,"
+        f"&H70100C18,1,0,0,0,100,100,0,0,4,{round(height * 0.009)},0,7,0,0,0,1\n"
         f"Style: Chapter,{font_name},{lay.chapter_font_px},&H00F0E8F6,&H00FFFFFF,&H80100C18,"
         f"&H80100C18,0,0,0,0,100,100,0,0,3,{round(height * 0.006)},0,7,0,0,0,1\n"
         f"Style: Chat,{font_name},{fs},{_colour(_TEXT_RGB)},&H00FFFFFF,&H00000000,"
@@ -478,21 +481,10 @@ def build_vtuber_ass(
     pad = round(height * 0.006)
     line_h = lay.novel_font_px
     if novel:
-        # One translucent backing for all of it (drawn, since libass would give every
-        # styled run and the vector brackets boxes of their own, darker where they overlap)
-        x0 = lay.title_x
-        rects = []
-        for i, line in enumerate(novel):
-            w = novel_font.getlength(line) + (tag_w if i == 0 else 0)
-            y0 = lay.novel_y - pad + i * line_h
-            rects.append((x0, y0, round(x0 + w + 2 * pad), y0 + line_h + 2 * pad))
-        path = " ".join(f"m {a} {b} l {c} {b} {c} {d} {a} {d}" for a, b, c, d in rects)
         events.append(f"Dialogue: 0,{_ass_time(0)},{_ass_time(end_all)},Novel,,0,0,0,,"
-                      f"{{\\pos(0,0)\\an7\\bord0\\shad0\\1c&H100C18&\\1a&H70&\\p1}}{path}")
-        events.append(f"Dialogue: 0,{_ass_time(0)},{_ass_time(end_all)},Novel,,0,0,0,,"
-                      f"{{\\pos({lay.title_x + pad},{lay.novel_y})\\3a&HFF&}}{tag}"
-                      + "\\N".join(novel))
-    chapter_y = lay.chapter_y + (len(novel) - 1) * line_h if novel else lay.chapter_y
+                      f"{{\\pos({lay.title_x + pad},{lay.novel_y})}}{tag}" + "\\N".join(novel))
+    # below the title's box (its padding is wider than the chapter's)
+    chapter_y = lay.chapter_y + (len(novel) - 1) * line_h + pad if novel else lay.chapter_y
     for start, end, title in chapters:
         t = _ellipsise(chap_font, _clean(title), lay.title_w * 0.92)
         if t and end > start:

@@ -540,8 +540,11 @@ def test_vtuber_ass_wraps_a_long_novel_title_and_moves_the_chapter_down():
                                                  "Ái Phi Của Ta, Hệ Thống Bắt Ta Phải Cưới Hết")
     assert "READING" in short and "\\p1" in short  # drawn 【】 brackets
     assert "\\N" not in short and long.count("\\N") == 1
-    assert f",{lay.chapter_y + round(1080 * 0.006)})" in short
-    assert f",{lay.chapter_y + lay.novel_font_px + round(1080 * 0.006)})" in long
+    pad = round(1080 * 0.006)
+    assert f",{lay.chapter_y + 2 * pad})" in short
+    assert f",{lay.chapter_y + lay.novel_font_px + 2 * pad})" in long
+    # one libass box (BorderStyle 4) around the whole title, not a hand-measured one
+    assert ",4," in next(line for line in short.splitlines() if line.startswith("Style: Novel"))
 
 
 def test_upload_title_gets_the_reading_tag_for_vtuber_videos():
