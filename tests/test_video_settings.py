@@ -112,3 +112,54 @@ class TestSnapshot:
         captured = video_settings.snapshot(config)
         assert captured["video_bg_color"] == "#123456"
         assert captured["video_quality"] == "fast"
+
+
+class TestCopyGroups:
+    def test_every_setting_is_in_exactly_one_group(self):
+        # A new setting that no group covers could never be copied; one in two groups
+        # would be copied twice. Both are caught here.
+        keys = [k for group in video_settings.COPY_GROUPS.values() for k in group]
+        assert len(keys) == len(set(keys))
+        assert set(keys) == set(video_settings.VIDEO_SETTING_KEYS)
+
+    def test_the_default_group_exists(self):
+        assert video_settings.COPY_GROUPS_DEFAULT <= set(video_settings.COPY_GROUPS)
+        assert set(video_settings.COPY_GROUP_LABELS) == set(video_settings.COPY_GROUPS)
+
+
+class TestCopyPayload:
+    def test_only_the_checked_groups_are_copied(self, tmp_path):
+        source = {"video_thumbnail_font": "lora", "video_bg_color": "#123456"}
+        payload = video_settings.copy_payload(source, {"cover"}, _config(tmp_path))
+        assert set(payload) == set(video_settings.COPY_GROUPS["cover"])
+        assert payload["video_thumbnail_font"] == "lora"
+
+    def test_an_identity_key_the_source_never_set_becomes_the_app_default(self, tmp_path):
+        config = _config(tmp_path)
+        payload = video_settings.copy_payload({}, {"background"}, config)
+        assert payload["video_bg_color"] == "" and payload["video_image_path"] == ""
+
+    def test_an_unset_workflow_key_is_not_copied(self, tmp_path):
+        payload = video_settings.copy_payload(
+            {"video_quality": "fastest"}, {"workflow"}, _config(tmp_path)
+        )
+        assert payload == {"video_quality": "fastest"}
+
+    def test_no_identity_or_upload_field_can_leak(self, tmp_path):
+        stored = {"display_title": "X", "slug": "x", "upload_playlist": "P", "title": "T"}
+        payload = video_settings.copy_payload(
+            stored, set(video_settings.COPY_GROUPS), _config(tmp_path)
+        )
+        assert set(payload) <= set(video_settings.VIDEO_SETTING_KEYS)
+
+    def test_position_pairs_are_normalised(self, tmp_path):
+        payload = video_settings.copy_payload(
+            {"video_thumbnail_title_pos": [0.2, 0.3]}, {"cover"}, _config(tmp_path)
+        )
+        assert payload["video_thumbnail_title_pos"] == (0.2, 0.3)
+
+    def test_changed_count_counts_only_real_differences(self, tmp_path):
+        config = _config(tmp_path)
+        target = {"video_font": video_settings.identity_defaults()["video_font"]}
+        payload = {"video_font": target["video_font"], "video_credit": "Khác"}
+        assert video_settings.changed_count(target, payload, config) == 1

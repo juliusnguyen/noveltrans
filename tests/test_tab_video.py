@@ -6587,3 +6587,156 @@ class TestRightClickCoverTitle:
         assert not self._action(menu, "🖼️ Cập nhật ảnh bìa").enabled
         tab._thumbnail_worker = None
         tab.shutdown()
+
+
+class TestCopyVideoSettings:
+    """Feature 137: copy a chosen group of settings from another novel onto the open one."""
+
+    def _project(self, library_dir, meta, refs, video_settings_values=None):
+        project = NovelProject.create(library_dir, meta, refs)
+        if video_settings_values:
+            project.save_video_settings(video_settings_values)
+        path = project.path
+        project.close()
+        return path
+
+    def _pair(self, library_dir, sample_meta, sample_refs, source_values):
+        from dataclasses import replace
+
+        target = self._project(library_dir, sample_meta, sample_refs)
+        other = replace(sample_meta, url=sample_meta.url + "-src", title="Truyện Nguồn")
+        source = self._project(library_dir, other, sample_refs, source_values)
+        return target, source
+
+    def _run_copy(self, tab, source_path, groups, monkeypatch):
+        from PySide6.QtWidgets import QDialog
+
+        from noveltrans.gui import tab_video as mod
+
+        def fake_exec(dialog):
+            for i in range(dialog.source_combo.count()):
+                if dialog.source_combo.itemData(i) == str(source_path):
+                    dialog.source_combo.setCurrentIndex(i)
+            for group, check in dialog.group_checks.items():
+                check.setChecked(group in groups)
+            dialog._accept_choice()
+            return QDialog.DialogCode.Accepted
+
+        monkeypatch.setattr(mod.CopyVideoSettingsDialog, "exec", fake_exec)
+        tab._open_copy_settings_dialog()
+
+    def test_copy_button_is_disabled_with_no_novel_open(self, qapp, tmp_path):
+        tab = VideoTab(_config(tmp_path))
+        tab._on_project_selected("")
+        assert not tab.copy_settings_button.isEnabled()
+        tab.shutdown()
+
+    def test_copying_the_cover_group_changes_only_the_cover(
+        self, qapp, tmp_path, library_dir, sample_meta, sample_refs, monkeypatch
+    ):
+        target, source = self._pair(
+            library_dir, sample_meta, sample_refs,
+            {"video_thumbnail_font": "lora", "video_tagline": "Chỉ của nguồn"},
+        )
+        tab = VideoTab(_config(tmp_path))
+        tab._on_project_selected(str(target))
+        self._run_copy(tab, source, {"cover"}, monkeypatch)
+
+        assert tab._video_settings["video_thumbnail_font"] == "lora"
+        assert tab._video_settings["video_tagline"] == ""  # title group, not copied
+        tab.shutdown()
+
+    def test_copy_writes_only_to_the_open_novel_and_not_the_global_config(
+        self, qapp, tmp_path, library_dir, sample_meta, sample_refs, monkeypatch
+    ):
+        target, source = self._pair(
+            library_dir, sample_meta, sample_refs,
+            {"video_quality": "fastest", "video_thumbnail_font": "lora"},
+        )
+        config = _config(tmp_path)
+        before_quality = config.video_quality
+        tab = VideoTab(config)
+        tab._on_project_selected(str(target))
+        self._run_copy(tab, source, {"cover", "workflow"}, monkeypatch)
+
+        assert config.video_quality == before_quality
+        reopened = NovelProject.open(source)
+        try:
+            assert reopened.meta.video_settings["video_thumbnail_font"] == "lora"
+        finally:
+            reopened.close()
+        tab.shutdown()
+
+    def test_copy_persists_across_a_fresh_tab(
+        self, qapp, tmp_path, library_dir, sample_meta, sample_refs, monkeypatch
+    ):
+        target, source = self._pair(
+            library_dir, sample_meta, sample_refs, {"video_thumbnail_font": "lora"}
+        )
+        tab = VideoTab(_config(tmp_path))
+        tab._on_project_selected(str(target))
+        self._run_copy(tab, source, {"cover"}, monkeypatch)
+        tab.shutdown()
+
+        fresh = VideoTab(_config(tmp_path))
+        fresh._on_project_selected(str(target))
+        assert fresh._video_settings["video_thumbnail_font"] == "lora"
+        fresh.shutdown()
+
+    def test_a_novel_never_opened_on_the_video_tab_is_not_offered(
+        self, qapp, tmp_path, library_dir, sample_meta, sample_refs, monkeypatch
+    ):
+        from dataclasses import replace
+
+        from noveltrans.gui import tab_video as mod
+
+        target = self._project(library_dir, sample_meta, sample_refs)
+        bare = self._project(
+            library_dir, replace(sample_meta, url=sample_meta.url + "-bare", title="Trống"),
+            sample_refs,
+        )
+        configured = self._project(
+            library_dir, replace(sample_meta, url=sample_meta.url + "-set", title="Có Cài"),
+            sample_refs, {"video_thumbnail_font": "lora"},
+        )
+        seen = {}
+
+        def capture(dialog):
+            seen["sources"] = [dialog.source_combo.itemData(i) for i in range(dialog.source_combo.count())]
+            return 0
+
+        monkeypatch.setattr(mod.CopyVideoSettingsDialog, "exec", capture)
+        tab = VideoTab(_config(tmp_path))
+        tab._on_project_selected(str(target))
+        tab._open_copy_settings_dialog()
+        assert seen["sources"] == [str(configured)]
+        assert str(bare) not in seen["sources"]
+        tab.shutdown()
+
+    def test_a_missing_image_warns_and_nothing_is_written_when_declined(
+        self, qapp, tmp_path, library_dir, sample_meta, sample_refs, monkeypatch
+    ):
+        from PySide6.QtWidgets import QMessageBox
+
+        from noveltrans.gui import tab_video as mod
+
+        target, source = self._pair(
+            library_dir, sample_meta, sample_refs,
+            {"video_thumbnail_image": str(tmp_path / "không_có.png")},
+        )
+        asked = []
+        monkeypatch.setattr(
+            mod.QMessageBox, "question",
+            lambda *a, **k: asked.append(a[2]) or QMessageBox.StandardButton.No,
+        )
+        tab = VideoTab(_config(tmp_path))
+        tab._on_project_selected(str(target))
+        self._run_copy(tab, source, {"cover"}, monkeypatch)
+
+        assert asked and "không_có.png" in asked[0]
+        reopened = NovelProject.open(target)
+        try:
+            assert reopened.meta.video_settings.get("video_thumbnail_image", "") == ""
+        finally:
+            reopened.close()
+        tab.shutdown()

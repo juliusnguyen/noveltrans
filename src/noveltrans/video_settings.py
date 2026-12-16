@@ -155,3 +155,79 @@ def _normalise(key: str, value: Any) -> Any:
     if key in _PAIR_KEYS and isinstance(value, (list, tuple)) and len(value) == 2:
         return (float(value[0]), float(value[1]))
     return value
+
+
+# --- Copying one novel's settings onto another (feature 137) ----------------------------
+#
+# The copy dialog offers these groups. Every key in VIDEO_SETTING_KEYS belongs to exactly
+# one group; tests/test_video_settings.py enforces that, so a new setting cannot be silently
+# left out of copying.
+
+COPY_GROUPS: dict[str, tuple[str, ...]] = {
+    "cover": (
+        "video_thumbnail_image",
+        "video_thumbnail_font",
+        "video_thumbnail_title_pos",
+        "video_thumbnail_part_pos",
+        "video_thumbnail_title_scale",
+        "video_thumbnail_part_scale",
+        "video_thumbnail_tagline_scale",
+        "video_thumbnail_title_align",
+        "video_thumbnail_title_text",
+    ),
+    "background": (
+        "video_image_path",
+        "video_bg_color",
+        "video_photo_focus",
+        "video_photo_zoom",
+    ),
+    "title": (
+        "video_font",
+        "video_title_scale",
+        "video_title_order",
+        "video_credit",
+        "video_tagline",
+    ),
+    "workflow": WORKFLOW_KEYS,
+}
+
+COPY_GROUP_LABELS: dict[str, str] = {
+    "cover": "Ảnh bìa (thumbnail)",
+    "background": "Ảnh nền và khung ảnh",
+    "title": "Chữ và tên trên video",
+    "workflow": "Tuỳ chọn xuất (chế độ, chất lượng, AI)",
+}
+
+# Groups ticked when the copy dialog opens. Everything else is opt-in.
+COPY_GROUPS_DEFAULT: frozenset[str] = frozenset({"cover"})
+
+
+def copy_payload(source_stored: dict[str, Any] | None, groups, config) -> dict[str, Any]:
+    """The values to write onto the target novel for the chosen `groups`.
+
+    Identity keys are copied as the source resolves them, so a key the source never set
+    becomes an explicit app default on the target — copying overwrites, it does not
+    merge. Workflow keys are copied only when the source actually saved them: an unset
+    workflow key means "follow my habit", and copying the resolved global would freeze
+    that habit into the target for no reason.
+
+    Never returns a key outside VIDEO_SETTING_KEYS, so identity fields such as the title
+    or the YouTube playlist cannot leak across novels through this path.
+    """
+    stored = source_stored or {}
+    resolved = effective(stored, config)
+    payload: dict[str, Any] = {}
+    for group in groups:
+        for key in COPY_GROUPS[group]:
+            if key in WORKFLOW_KEYS:
+                if key in stored:
+                    payload[key] = resolved[key]
+            else:
+                payload[key] = resolved[key]
+    return payload
+
+
+def changed_count(target_stored: dict[str, Any] | None, payload: dict[str, Any], config) -> int:
+    """How many of the target's effective values `payload` would change. For the dialog's hint."""
+    current = effective(target_stored, config)
+    return sum(1 for key, value in payload.items() if current.get(key) != value)
