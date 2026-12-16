@@ -93,17 +93,22 @@ def squash(crop_img: Image.Image, factor: float) -> Image.Image:
     return Image.fromarray(np.clip(out, 0, 255).astype(np.uint8))
 
 
+def aligned_crop(master: Image.Image, edited: Image.Image) -> Image.Image:
+    """Bring a head-crop edit back to master scale, registered to the master's
+    FACE_BOX (the skill pastes face layers back the same way)."""
+    ref_crop = master.convert("RGB").crop(FACE_BOX)
+    if edited.size == ref_crop.size:
+        return edited.convert("RGB")
+    big_ref = ref_crop.resize(edited.size, Image.LANCZOS)
+    return register(edited, big_ref).resize(ref_crop.size, Image.LANCZOS)
+
+
 def cut(master: Image.Image, edited: Image.Image, region: str,
         squash_factor: float | None = None) -> Image.Image:
     x0, y0, x1, y1 = FACE_BOX
     ref_crop = master.convert("RGB").crop(FACE_BOX)
     w, h = ref_crop.size
-    # Bring the edit back to master scale (the skill pastes face layers back the same way).
-    if edited.size != ref_crop.size:
-        big_ref = ref_crop.resize(edited.size, Image.LANCZOS)
-        edited = register(edited, big_ref).resize((w, h), Image.LANCZOS)
-    else:
-        edited = edited.convert("RGB")
+    edited = aligned_crop(master, edited)
     if squash_factor is not None:
         edited = squash(edited, squash_factor)
 

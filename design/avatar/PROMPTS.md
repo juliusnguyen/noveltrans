@@ -154,3 +154,30 @@ Keep exactly the same character, face, voluminous wavy hair, pose, wolf mask, fr
 > Edit this full image. Change ONLY the eyes: close both eyes gently, as in a relaxed natural blink, drawn as soft downward-curved anime closed-eye lines with the eyelashes, the same eye width and at exactly the same position as the open eyes, with the surrounding skin filling where the irises were. STRICT PRESERVATION: everything else must stay pixel-identical: same canvas size, framing, scale and position; same round glasses (frames stay exactly where they are), eyebrows, nose, smiling mouth, face outline, hair, wolf mask, clothing, green background, colours, lineart and shading. Do not move, redraw or re-frame anything except the eyes. Output the full edited image at the same size.
 
 - Các ảnh thử khác giữ lại để tham khảo: `style-A-wolf-top.png` (A v2, áo dài), `style-B-wolf-halfmask.png` (B v1, mặt nạ nửa mặt).
+
+## Rig: tóc đung đưa và mắt liếc (2026-12-16)
+
+Theo kế hoạch tách lớp của skill `nano-banana-live2d` (tóc sau/tóc dài, thân có phần bị che được vẽ bù, trán dưới tóc mái, lòng trắng, tròng mắt). Skill tách từng bộ phận thành ảnh nền trong suốt qua API; Gemini web không trả về alpha, nên mọi lớp đều làm bằng edit-cut: một bản sửa xóa bộ phận và vẽ bù phía dưới, khác biệt với ảnh gốc chính là bộ phận đó.
+
+- `make_rig_layers.py` tạo `rig/` (RGBA 1024x1024, khớp từng pixel): `body`, `hair`, `forehead`, `bangs`, `eye_white`, `iris`, `sclera` (mặt nạ), cùng `eyes_closed`, `mouth_half`, `mouth_open`. Lớp tóc chỉ giữ pixel màu tóc (tối, ít bão hòa) để không kéo theo mảnh áo hay da lộ giữa các sợi tóc.
+- `rig.py`: dựng từng khung hình. Tóc dài đung đưa theo sóng (không động phần đỉnh, mạnh dần xuống đuôi), tóc mái lay nhẹ, mắt liếc ngẫu nhiên (video không có chuột), chớp mắt ngẫu nhiên (đôi khi chớp hai lần), miệng 0/1/2 do bên gọi truyền vào (sau này lấy theo âm lượng audio).
+- Kiểm tra: tắt chuyển động thì ảnh ghép lệch trung bình 0,67/255 so với ảnh gốc (skill coi 1–2,5 là bình thường); không pixel xanh lá; tóc ở biên độ lớn nhất không hở lỗ; tròng mắt luôn nằm trong lòng trắng; chớp mắt không bóng mờ.
+- Xem thử: `rig_preview.mp4` (12 giây, miệng giả lập).
+- Tạo lại:
+  ```
+  P=.venv/bin/python
+  $P design/avatar/make_rig_layers.py design/avatar/style-A-scholar-v6.png design/avatar/edit design/avatar/rig
+  $P design/avatar/rig.py preview design/avatar/rig design/avatar/rig_preview.mp4 --seconds 12 --size 720
+  ```
+
+### Prompt xóa tóc dài (gửi kèm `style-A-scholar-v6.png`) → `edit/hair_removed_edit.png`
+
+> Edit this full image. Remove ONLY her long hair that hangs below chin level: the long wavy black locks falling down both sides of her face, over her shoulders, over her chest and vest, and behind her body and arms. Where that hair was, reveal and naturally complete what is underneath: the white blouse with its puffed sleeves and lace, the brown vest with its gold embroidery and buttons, her neck and shoulders, the chain and the brown ribbon, and the flat solid green background outside her body. Keep the hair on top of her head, the bangs and the short side hair framing her face above the chin exactly as they are. STRICT PRESERVATION: everything else must stay pixel-identical: same canvas size, framing, scale and position; same face, eyes, glasses, mouth, wolf mask, book, hands, clothing design, colours, lineart and shading, same flat green background. Do not move, redraw or re-frame anything else. Output the full edited image at the same size.
+
+### Prompt xóa tròng mắt (gửi kèm `edit/head_crop.png`) → `edit/eyes_empty_edit.png`
+
+> Edit this full image. Change ONLY the irises and pupils of both eyes: remove the brown irises, the pupils and their highlights completely, and paint the whole eye opening as plain empty white sclera with a soft light-grey shadow just under the upper eyelid, like an empty eye socket layer for a Live2D rig. Keep the upper and lower eyelid lines, the eyelashes, the eye shape and size exactly the same. STRICT PRESERVATION: everything else must stay pixel-identical: same canvas size, framing, scale and position; same round glasses, eyebrows, nose, mouth, face outline, hair, wolf mask, clothing, green background, colours, lineart and shading. Do not move, redraw or re-frame anything except the irises. Output the full edited image at the same size.
+
+### Prompt xóa tóc mái (gửi kèm `edit/head_crop.png`) → `edit/bangs_removed_edit.png`
+
+> Edit this full image. Change ONLY the front bangs: remove the thin black fringe strands that hang down over her forehead and temples between the wolf mask and her eyebrows, and paint clean smooth forehead skin there instead, with the same skin tone and soft cel shading, as the bald forehead layer of a Live2D rig. Keep the eyebrows, the wolf mask, and the side hair framing the face exactly as they are. STRICT PRESERVATION: everything else must stay pixel-identical: same canvas size, framing, scale and position; same eyes, glasses, nose, mouth, face outline, wolf mask, clothing, green background, colours, lineart and shading. Do not move, redraw or re-frame anything except the bangs. Output the full edited image at the same size.

@@ -16,10 +16,6 @@ from pathlib import Path
 
 from PIL import Image
 
-SRC = Path(sys.argv[1])
-LAYERS = Path(sys.argv[2])
-OUT = Path(sys.argv[3])
-
 
 def chroma_key(img: Image.Image) -> Image.Image:
     rgb = img.convert("RGB")
@@ -38,20 +34,24 @@ def chroma_key(img: Image.Image) -> Image.Image:
     return out
 
 
-base = chroma_key(Image.open(SRC))
+def main() -> None:
+    src, layers, out = (Path(a) for a in sys.argv[1:4])
+    base = chroma_key(Image.open(src))
+
+    def with_layer(name: str) -> Image.Image:
+        # The patches sit inside the face, so they never touch the keyed edge.
+        return Image.alpha_composite(base, Image.open(layers / f"layer_{name}.png").convert("RGBA"))
+
+    outputs = {
+        "avatar_mouth_closed.png": base,
+        "avatar_mouth_half.png": with_layer("mouth_half"),
+        "avatar_mouth_open.png": with_layer("mouth_open"),
+        "avatar_eyes_closed.png": Image.open(layers / "layer_eyes_closed.png").convert("RGBA"),
+    }
+    for name, img in outputs.items():
+        img.save(out / name)
+        print("saved", out / name, img.size, img.mode)
 
 
-def with_layer(name: str) -> Image.Image:
-    # The patches sit inside the face, so they never touch the keyed edge.
-    return Image.alpha_composite(base, Image.open(LAYERS / f"layer_{name}.png").convert("RGBA"))
-
-
-outputs = {
-    "avatar_mouth_closed.png": base,
-    "avatar_mouth_half.png": with_layer("mouth_half"),
-    "avatar_mouth_open.png": with_layer("mouth_open"),
-    "avatar_eyes_closed.png": Image.open(LAYERS / "layer_eyes_closed.png").convert("RGBA"),
-}
-for name, img in outputs.items():
-    img.save(OUT / name)
-    print("saved", OUT / name, img.size, img.mode)
+if __name__ == "__main__":
+    main()
