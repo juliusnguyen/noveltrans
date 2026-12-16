@@ -461,7 +461,7 @@ def to_image(a: np.ndarray) -> Image.Image:
 # ------------------------------------------------------------------ emote bubbles
 
 BUBBLE_SIZE = 190  # canvas px
-BUBBLE_AT = (742.0, 178.0)  # bubble centre on the canvas: above-right of the head
+BUBBLE_AT = (840.0, 140.0)  # bubble centre on the canvas: above-right of the head
 _BUBBLE_SYMBOL = {  # expression -> (symbol, colour)
     "smile": ("heart", (255, 92, 138)),
     "surprised": ("!", (255, 120, 40)),
@@ -506,11 +506,17 @@ def emote_bubble(expr: str, size: int) -> Image.Image:
     col = rgb + (255,)
     s = r * 0.55
     if symbol == "heart":
-        lobe = s * 0.52
-        d.ellipse((cx - s, cy - s * 0.6, cx - s + 2 * lobe, cy - s * 0.6 + 2 * lobe), fill=col)
-        d.ellipse((cx + s - 2 * lobe, cy - s * 0.6, cx + s, cy - s * 0.6 + 2 * lobe), fill=col)
-        d.polygon([(cx - s * 0.97, cy - s * 0.05), (cx + s * 0.97, cy - s * 0.05), (cx, cy + s * 0.95)],
-                  fill=col)
+        # the classic heart curve, rounded lobes and a soft point, with a glossy highlight
+        k = s / 16.5
+        pts = []
+        for i in range(240):
+            a = 2 * math.pi * i / 240
+            x = 16 * math.sin(a) ** 3
+            y = 13 * math.cos(a) - 5 * math.cos(2 * a) - 2 * math.cos(3 * a) - math.cos(4 * a)
+            pts.append((cx + x * k, cy + s * 0.12 - y * k))
+        d.polygon(pts, fill=col)
+        gloss = tuple(round(c + (255 - c) * 0.55) for c in rgb) + (255,)
+        d.ellipse((cx - s * 0.62, cy - s * 0.40, cx - s * 0.34, cy - s * 0.17), fill=gloss)
     elif symbol == "drop":
         d.ellipse((cx - s * 0.62, cy - s * 0.05, cx + s * 0.62, cy + s * 1.0), fill=col)
         d.polygon([(cx - s * 0.58, cy + s * 0.3), (cx, cy - s * 0.95), (cx + s * 0.58, cy + s * 0.3)],
