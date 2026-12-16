@@ -99,6 +99,10 @@ def test_the_bundled_nicknames_are_100_distinct_names():
     names = load_nicknames()
     assert len(names) == 100 and len(set(names)) == 100
     assert all(name and "{" not in name for name in names)
+    # about the same width, so every message's text starts at about the same place
+    font = ass_font(FONT, VtuberLayout.of(1920, 1080).chat_font_px)
+    widths = [font.getlength(n) for n in names]
+    assert max(widths) < 1.5 * min(widths)
 
 
 def test_an_unreadable_nickname_list_falls_back_to_the_narrator(tmp_path):
