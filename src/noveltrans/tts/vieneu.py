@@ -14,32 +14,37 @@ from noveltrans.tts.base import TtsEngine
 
 logger = logging.getLogger(__name__)
 
-# (label, voice_id) pairs, shown before the model is loaded. These mirror the
-# v3turbo build's list_preset_voices() output (label = "{name} — {description}").
-# It's a best-effort snapshot: load() reconciles self.voice against the real list
-# the model reports, so a drift here can no longer crash synthesis.
+# (label, voice_id) pairs, shown before the model is loaded. Snapshot of vieneu 3.8.7's
+# v3turbo presets (assets/voices_v3_turbo.json), featured first, labelled exactly as
+# voice_label() does. test_tts.py checks this against the bundled JSON, so a future
+# vieneu bump fails a test until this list is regenerated. load() still reconciles
+# self.voice against the list the model reports, so drift cannot crash synthesis.
 PRESET_VOICES = [
+    ("⭐ Adam bựa — Nam · Bắc · Phong cách tự nhiên", "Adam bựa"),
+    ("⭐ Trúc Ly — Nữ · Bắc · Phong cách tự nhiên", "Trúc Ly"),
+    ("⭐ Thiện Minh — Nam · Bắc · Phong cách kể chuyện", "Thiện Minh"),
+    ("⭐ Mai Anh — Nữ · Bắc · Phong cách tin tức", "Mai Anh"),
+    ("⭐ Hải Đăng — Nam · Bắc · Phong cách tự nhiên", "Hải Đăng"),
+    ("⭐ Thùy Dung — Nữ · Nam · Phong cách tin tức", "Thùy Dung"),
+    ("⭐ Thiền Tâm Đức — Nam · Bắc · Phong cách kể chuyện", "Thiền Tâm Đức"),
+    ("⭐ Ngọc Huyền — Nữ · Bắc · Giọng đọc tự nhiên", "Ngọc Huyền"),
+    ("⭐ Quang Sơn — Nam · Trung · Phong cách tự nhiên", "Quang Sơn"),
+    ("⭐ Ngọc Trân — Nữ · Trung · Phong cách tự nhiên", "Ngọc Trân"),
     ("Minh Đức — Nam · Bắc · Phong cách tin tức", "Minh Đức"),
     ("Phạm Tuyên — Nam · Bắc · Phong cách tự nhiên", "Phạm Tuyên"),
     ("Thái Sơn — Nam · Nam · Phong cách kể chuyện", "Thái Sơn"),
-    ("Xuân Vĩnh — Nam · Nam · Phong cách tự nhiên", "Xuân Vĩnh"),
+    ("Xuân Vĩnh — Nam · Bắc · Phong cách tự nhiên", "Xuân Vĩnh"),
     ("Thanh Bình — Nam · Bắc · Phong cách kể chuyện", "Thanh Bình"),
-    ("Trúc Ly — Nữ · Bắc · Phong cách tự nhiên", "Trúc Ly"),
     ("Ngọc Linh — Nữ · Bắc · Phong cách kể chuyện", "Ngọc Linh"),
     ("Đoan Trang — Nữ · Bắc · Phong cách tự nhiên", "Đoan Trang"),
-    ("Mai Anh — Nữ · Bắc · Phong cách tin tức", "Mai Anh"),
     ("Thục Đoan — Nữ · Nam · Phong cách kể chuyện", "Thục Đoan"),
     ("Minh Triết — Nam · Nam · Phong cách tin tức", "Minh Triết"),
-    ("Thùy Dung — Nữ · Nam · Phong cách tin tức", "Thùy Dung"),
-    ("Quang Sơn — Nam · Trung · Phong cách tự nhiên", "Quang Sơn"),
-    ("Ngọc Trân — Nữ · Trung · Phong cách tự nhiên", "Ngọc Trân"),
-    # Added by vieneu 3.3.0.
     ("Mỹ Duyên — Nữ · Nam · Phong cách đọc truyện", "Mỹ Duyên"),
     ("Quỳnh Anh — Nữ · Bắc · Phong cách đọc truyện", "Quỳnh Anh"),
     ("Đức Trí — Nam · Nam · Phong cách đọc truyện", "Đức Trí"),
     ("Kim Thanh — Nữ · Nam · Phong cách đọc truyện", "Kim Thanh"),
-    ("Ngọc Huyền — Nữ · Bắc · Giọng đọc tự nhiên", "Ngọc Huyền"),
     ("Adam — Nam · Nam · Giọng đọc tự nhiên", "Adam"),
+    ("Quốc Tuấn — Nam · Bắc · Phong cách tự nhiên", "Quốc Tuấn"),
 ]
 
 INSTALL_HINT = (

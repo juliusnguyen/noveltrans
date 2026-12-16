@@ -94,6 +94,11 @@ class AudioTab(QWidget):
         self.voice_combo.setMinimumWidth(200)
         self.voice_combo.setToolTip("Giọng đọc (người đọc) VieNeu-TTS.")
         self._load_voices()
+        self.voice_pick_button = QPushButton("🔊 Chọn giọng…")
+        self.voice_pick_button.setToolTip(
+            "Xem toàn bộ giọng, nghe mẫu từng giọng bằng nút ▶ Nghe, rồi chọn."
+        )
+        self.voice_pick_button.clicked.connect(self._open_voice_picker)
 
         from noveltrans.tts.convert import ffmpeg_available
 
@@ -145,6 +150,7 @@ class AudioTab(QWidget):
         top_row.addWidget(self.view_combo)
         top_row.addWidget(QLabel("Giọng đọc:"))
         top_row.addWidget(self.voice_combo)
+        top_row.addWidget(self.voice_pick_button)
         top_row.addWidget(QLabel("Định dạng:"))
         top_row.addWidget(self.format_combo)
 
@@ -555,6 +561,23 @@ class AudioTab(QWidget):
         self._voices_worker = TtsVoicesWorker()
         self._voices_worker.voices_listed.connect(self._on_voices_listed)
         self._voices_worker.start()
+
+    def _open_voice_picker(self) -> None:
+        """Every voice with its own ▶ (feature 136). Picking one sets the combo."""
+        from noveltrans.gui.voice_preview_dialog import VoicePreviewDialog
+
+        voices = [
+            (self.voice_combo.itemText(i), self.voice_combo.itemData(i))
+            for i in range(self.voice_combo.count())
+        ]
+        if not voices:
+            return
+        dialog = VoicePreviewDialog(voices, self.voice_combo.currentData() or "", parent=self)
+        if dialog.exec() != QDialog.DialogCode.Accepted or not dialog.selected_voice:
+            return
+        index = self.voice_combo.findData(dialog.selected_voice)
+        if index >= 0:
+            self.voice_combo.setCurrentIndex(index)
 
     def _on_voices_listed(self, voices: list) -> None:
         saved = self.config.tts_voice
