@@ -3679,6 +3679,109 @@ class TtsVoicesWorker(QThread):
         self.voices_listed.emit(list(voices))
 
 
+CLONE_CANCELLED = "Đã huỷ nhân bản giọng."
+
+
+class CloneVoiceWorker(QThread):
+    """Clone a VieNeu voice from an audio sample (feature 139) without blocking the GUI.
+
+    Normalise the sample (ffmpeg), load the model, enroll the voice, read the demo
+    sentence with it, and save it under `~/.noveltrans/voices/`. A failed demo still
+    keeps the voice (it only has no ▶); any other failure leaves nothing behind."""
+
+    progress = Signal(str)
+    done = Signal(str)  # the new voice id
+    failed = Signal(str)
+
+    def __init__(self, src_path: Path, name: str, start: float = 0.0, denoise: bool = True,
+                 precision: str = "int8", device: str = "cpu", parent=None):
+        super().__init__(parent)
+        self.src_path = Path(src_path)
+        self.name = name
+        self.start_at = start  # not `self.start`: that would hide QThread.start()
+        self.denoise = denoise
+        self.precision = precision
+        self.device = device
+        self._cancelled = False
+
+    def cancel(self) -> None:
+        self._cancelled = True
+
+    def run(self) -> None:
+        import shutil
+        import tempfile
+
+        from noveltrans.tts import custom_voices, get_tts_engine
+        from noveltrans.tts.convert import (
+            convert_to_mp3, ffmpeg_available, prepare_reference_audio,
+        )
+        from noveltrans.tts.voice_demos import PREVIEW_TEXT
+
+        tmp = Path(tempfile.mkdtemp(prefix="noveltrans-clone-"))
+        try:
+            self.progress.emit("Đang chuẩn hoá file mẫu…")
+            ref = tmp / "reference.wav"
+            seconds = prepare_reference_audio(
+                self.src_path, ref, self.start_at, custom_voices.REF_KEEP_SECONDS)
+            if seconds < custom_voices.REF_MIN_SECONDS:
+                self.failed.emit(
+                    f"Mẫu quá ngắn ({seconds:.1f} giây) — cần ít nhất "
+                    f"{custom_voices.REF_MIN_SECONDS:.0f} giây giọng nói rõ.")
+                return
+            if self._cancelled:
+                self.failed.emit(CLONE_CANCELLED)
+                return
+            self.progress.emit("Đang tải model VieNeu (lần đầu có thể tải ~330 MB)…")
+            engine = get_tts_engine("vieneu", precision=self.precision, device=self.device)
+            engine.load()
+            if self._cancelled:
+                self.failed.emit(CLONE_CANCELLED)
+                return
+            self.progress.emit("Đang trích đặc trưng giọng (lần đầu tải thêm bộ mã hoá giọng)…")
+            emb, codes = engine.enroll(ref, denoise=self.denoise)
+            if self._cancelled:
+                self.failed.emit(CLONE_CANCELLED)
+                return
+            demo = None
+            self.progress.emit("Đang đọc câu mẫu bằng giọng mới…")
+            try:
+                engine.use_voice_ref({"speaker_emb": emb, "codes": codes})
+                demo = tmp / "demo.wav"
+                engine.save_wav(engine.synthesize(PREVIEW_TEXT), demo)
+                if ffmpeg_available():
+                    demo = convert_to_mp3(demo)
+            except Exception as exc:  # noqa: BLE001 — the voice is fine without a demo
+                import logging
+
+                logging.getLogger(__name__).warning(
+                    "Không tạo được câu mẫu cho giọng nhân bản: %s", exc)
+                demo = None
+            if self._cancelled:
+                self.failed.emit(CLONE_CANCELLED)
+                return
+            voice = custom_voices.save_custom_voice(
+                custom_voices.new_voice_id(), self.name, emb, codes, ref, demo,
+                denoise=self.denoise, source_name=self.src_path.name,
+                ref_seconds=round(seconds, 2), vieneu_version=_vieneu_version(), consent=True,
+            )
+            self.done.emit(voice.id)
+        except NovelTransError as exc:
+            self.failed.emit(str(exc))
+        except Exception as exc:  # noqa: BLE001
+            self.failed.emit(f"Lỗi không mong đợi khi nhân bản giọng: {exc!r}")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _vieneu_version() -> str:
+    try:
+        from importlib.metadata import version
+
+        return version("vieneu")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 class ExportWorker(QThread):
     """Export a project to one output format."""
 

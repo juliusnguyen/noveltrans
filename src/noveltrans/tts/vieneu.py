@@ -10,6 +10,7 @@ import logging
 from pathlib import Path
 
 from noveltrans.errors import TtsError
+from noveltrans.tts import custom_voices
 from noveltrans.tts.base import TtsEngine
 
 logger = logging.getLogger(__name__)
@@ -93,6 +94,9 @@ class VieneuEngine(TtsEngine):
         # notice the caller can surface (empty means the voice was used as-is).
         self.voice_notice = ""
         self._tts = None
+        # A voice clone (`clone:<hex8>`, tts/custom_voices.py) loaded as vieneu's voice dict
+        # {"speaker_emb", "codes"}; passed to infer() instead of the voice name.
+        self._voice_ref: dict | None = None
 
     def load(self) -> None:
         try:
@@ -103,7 +107,30 @@ class VieneuEngine(TtsEngine):
             self._tts = Vieneu(precision=self.precision, device=self.device)
         except Exception as exc:
             raise TtsError(f"Không khởi tạo được VieNeu-TTS: {exc}") from exc
+        if custom_voices.is_clone_id(self.voice):
+            self._load_clone()
         self._resolve_voice()
+
+    def _load_clone(self) -> None:
+        """Read the clone `self.voice` names; if it is gone or broken, fall back to a
+        preset (with a `voice_notice`), as for a preset that no longer exists."""
+        try:
+            self._voice_ref = custom_voices.load_voice_ref(self.voice)
+            return
+        except TtsError as exc:
+            logger.warning("%s", exc)
+        clone = custom_voices.get_custom_voice(self.voice)
+        presets = [vid for _, vid in self._preset_list()]
+        fallback = getattr(self._tts, "_default_voice", None)
+        if fallback not in presets:
+            fallback = presets[0] if presets else ""
+        self.voice_notice = (
+            f"Giọng nhân bản '{clone.name if clone else self.voice}' không còn (đã xoá hoặc "
+            f"hỏng) — dùng '{fallback}' thay thế."
+        )
+        logger.warning(self.voice_notice)
+        self.voice = fallback
+        self._voice_ref = None
 
     def _resolve_voice(self) -> None:
         """Pin self.voice to a voice the loaded model actually offers.
@@ -113,8 +140,8 @@ class VieneuEngine(TtsEngine):
         on an unknown voice: fall back to the model's default, else the first
         available voice, else "" (which lets the model pick its own default).
         """
-        if not self.voice:
-            return
+        if not self.voice or self._voice_ref is not None:
+            return  # a loaded clone is not in the model's preset list, and needs no check
         try:
             available = [vid for _, vid in self.list_voices()]
         except Exception:
@@ -135,7 +162,7 @@ class VieneuEngine(TtsEngine):
             raise TtsError("Engine chưa load() — lỗi lập trình.")
         return self._tts
 
-    def list_voices(self) -> list[tuple[str, str]]:
+    def _preset_list(self) -> list[tuple[str, str]]:
         if self._tts is None:
             return list(PRESET_VOICES)
         try:
@@ -147,16 +174,58 @@ class VieneuEngine(TtsEngine):
         except Exception:
             return list(PRESET_VOICES)
 
+    def list_voices(self) -> list[tuple[str, str]]:
+        """The presets, then the user's voice clones (`🎙 … (giọng nhân bản)`)."""
+        try:
+            clones = custom_voices.voice_entries()
+        except Exception:  # noqa: BLE001 — an unreadable voices folder hides only the clones
+            clones = []
+        return self._preset_list() + clones
+
+    def enroll(self, ref_wav: Path, denoise: bool = True):
+        """Clone a voice from a reference clip → (speaker_emb float32[192], codes int64[T, 16]).
+
+        vieneu's v3turbo backend needs no transcript; it trims silence, optionally
+        denoises, and uses the first ~8 s."""
+        import numpy as np
+
+        tts = self._require_loaded()
+        encode = getattr(tts, "encode_reference", None)
+        if encode is None:
+            raise TtsError("Bản VieNeu đang cài không hỗ trợ nhân bản giọng — cập nhật vieneu.")
+        try:
+            result = encode(str(ref_wav), denoise=denoise)
+        except Exception as exc:
+            raise TtsError(f"Không nhân bản được giọng: {exc}") from exc
+        try:
+            emb, codes = result
+            emb = np.asarray(emb, dtype=np.float32).reshape(-1)
+            codes = np.asarray(codes, dtype=np.int64)
+        except (TypeError, ValueError) as exc:
+            raise TtsError("VieNeu trả về kết quả nhân bản không đọc được.") from exc
+        if emb.shape != (custom_voices.EMB_DIM,) or codes.ndim != 2 or not len(codes):
+            raise TtsError(
+                "VieNeu trả về kết quả nhân bản sai định dạng "
+                f"(speaker_emb {emb.shape}, codes {codes.shape}) — có thể do phiên bản vieneu."
+            )
+        return emb, codes
+
+    def use_voice_ref(self, voice_ref: dict | None) -> None:
+        """Read with this voice dict (a clone not saved yet, e.g. for its demo)."""
+        self._voice_ref = voice_ref
+
     def synthesize(self, text: str):
         tts = self._require_loaded()
         # Only include kwargs that are set, so an unset temperature passes nothing and
         # the model uses its own default (exact pre-018 behaviour).
         kwargs = {}
-        if self.voice:
+        if self._voice_ref is not None:
+            kwargs["voice"] = self._voice_ref
+        elif self.voice:
             kwargs["voice"] = self.voice
         if self.temperature is not None:
             kwargs["temperature"] = self.temperature
-        if self.style:
+        if self.style and self._voice_ref is None:  # a clone carries its own style
             kwargs["style"] = self.style
         try:
             return tts.infer(text, **kwargs)

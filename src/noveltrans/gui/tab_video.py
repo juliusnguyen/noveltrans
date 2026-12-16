@@ -71,6 +71,7 @@ from noveltrans.gui.widgets import (
     ProjectPicker,
     SortableItem,
     audio_source_label,
+    voice_display_name,
     enable_table_sorting,
 )
 from noveltrans.gui.workers import (
@@ -807,7 +808,7 @@ class VideoTab(QWidget):
         The sentinel is an internal key; "giọng __source_audio__" in a confirm box reads
         as a bug. The site's own audio has no voice at all, so it gets named, not voiced.
         """
-        return "audio từ nguồn" if voice == SOURCE_AUDIO_KEY else f"giọng {voice}"
+        return "audio từ nguồn" if voice == SOURCE_AUDIO_KEY else f"giọng {voice_display_name(voice)}"
 
     def _unit_label(self, voice: str) -> str:
         """What a window's members are called. A source window groups RELEASES (volumes),
@@ -824,7 +825,7 @@ class VideoTab(QWidget):
         """
         if voice == SOURCE_AUDIO_KEY:
             return "Chưa tải mục audio nào từ trang nguồn trong phạm vi đã chọn."
-        return f"Không có chương nào có audio giọng {voice} trong phạm vi đã chọn."
+        return f"Không có chương nào có audio giọng {voice_display_name(voice)} trong phạm vi đã chọn."
 
     def _windows_for_current_selection(self, *, honor_committed: bool = True) -> list:
         """The parts (`MergeWindow`s) implied by the current voice/mode/range/batch.

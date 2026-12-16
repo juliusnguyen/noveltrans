@@ -37,3 +37,14 @@ def demo_path(voice_id: str) -> Path:
 def has_demo(voice_id: str) -> bool:
     path = demo_path(voice_id)
     return path.is_file() and path.stat().st_size > 0
+
+
+def demo_for(voice_id: str) -> Path | None:
+    """The clip ▶ Nghe plays for `voice_id`, or None: a preset's bundled MP3, or a voice
+    clone's own demo (read when it was created, see `tts/custom_voices.py`)."""
+    from noveltrans.tts import custom_voices
+
+    if custom_voices.is_clone_id(voice_id):
+        voice = custom_voices.get_custom_voice(voice_id)
+        return voice.demo_path if voice else None
+    return demo_path(voice_id) if has_demo(voice_id) else None

@@ -134,6 +134,55 @@ def probe_duration(path: Path | str) -> float:
         return 0.0
 
 
+def prepare_reference_audio(
+    src: Path, dst_wav: Path, start: float = 0.0, max_seconds: float = 12.0,
+) -> float:
+    """A voice-clone sample, normalised: `max_seconds` of `src` from `start`, mono 48 kHz
+    16-bit WAV at `dst_wav`. Returns its length in seconds.
+
+    With ffmpeg any audio or video file works (m4a, mp4, …); without it only what
+    soundfile reads (wav, flac, ogg, and mp3 with a recent libsndfile).
+    """
+    src, dst_wav = Path(src), Path(dst_wav)
+    start = max(0.0, float(start))
+    if ffmpeg_available():
+        try:
+            result = subprocess.run(
+                ["ffmpeg", "-y", "-v", "error", "-ss", f"{start:.3f}", "-t", f"{max_seconds:.3f}",
+                 "-i", str(src), "-vn", "-ac", "1", "-ar", "48000", "-c:a", "pcm_s16le",
+                 str(dst_wav)],
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=120, **no_console_kwargs(),
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise TtsError("ffmpeg quá 120s không đọc xong file mẫu.") from exc
+        if result.returncode != 0 or not dst_wav.is_file():
+            detail = (result.stderr or "").strip()[-300:]
+            raise TtsError(f"Không đọc được file mẫu {src.name}: {detail}")
+        import soundfile as sf
+
+        return float(sf.info(str(dst_wav)).duration)
+    import numpy as np
+    import soundfile as sf
+
+    try:
+        info = sf.info(str(src))
+        first = int(start * info.samplerate)
+        wav, sr = sf.read(str(src), start=first, frames=int(max_seconds * info.samplerate),
+                          dtype="float32", always_2d=True)
+    except Exception as exc:  # noqa: BLE001 — soundfile raises its own error types
+        raise TtsError(
+            f"Không đọc được file mẫu {src.name} — định dạng này cần ffmpeg "
+            "(hoặc dùng file .wav / .flac)."
+        ) from exc
+    mono = wav.mean(axis=1)
+    if sr != 48000 and len(mono):
+        n = int(round(len(mono) * 48000 / sr))
+        mono = np.interp(np.linspace(0, len(mono) - 1, n), np.arange(len(mono)), mono)
+    sf.write(str(dst_wav), mono.astype(np.float32), 48000, subtype="PCM_16")
+    return len(mono) / 48000.0
+
+
 class DownloadCancelled(Exception):
     """Raised when a media download is cancelled mid-transfer (not a failure).
 

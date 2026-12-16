@@ -585,7 +585,7 @@ class AudioChapterTableModel(QAbstractTableModel):
             if column == self.DURATION_COLUMN:
                 return format_duration(chapter.audio_seconds)
             if column == self.VOICE_COLUMN:
-                return chapter.audio_voice
+                return voice_display_name(chapter.audio_voice)
             if column == self.ERROR_COLUMN:
                 return chapter.audio_error
         if (
@@ -610,7 +610,7 @@ class AudioChapterTableModel(QAbstractTableModel):
             if column == self.DURATION_COLUMN:
                 return chapter.audio_seconds or 0.0
             if column == self.VOICE_COLUMN:
-                return (chapter.audio_voice or "").casefold()
+                return voice_display_name(chapter.audio_voice).casefold()
             if column == self.ERROR_COLUMN:
                 # "Which rows failed" is the question, and it is one click.
                 return (bool(chapter.audio_error), (chapter.audio_error or "").casefold())
@@ -668,6 +668,17 @@ class AudioChapterTableModel(QAbstractTableModel):
         return True
 
 
+def voice_display_name(voice: str) -> str:
+    """The short name a table cell shows for an `audio_voice`: a voice clone by its own
+    name (`🎙 Anh Minh`), anything else as it is."""
+    from noveltrans.tts import custom_voices
+
+    if custom_voices.is_clone_id(voice):
+        clone = custom_voices.get_custom_voice(voice)
+        return f"🎙 {clone.name}" if clone else "🎙 (giọng đã xoá)"
+    return voice or ""
+
+
 def audio_source_label(voice: str, pretty: dict[str, str] | None = None) -> str:
     """A readable label for an `audio_voice` value.
 
@@ -680,8 +691,13 @@ def audio_source_label(voice: str, pretty: dict[str, str] | None = None) -> str:
     """
     from noveltrans.scrapers import ADAPTERS
 
+    from noveltrans.tts import custom_voices
+
     if any(cls.name == voice and hasattr(cls, "fetch_audio_url") for cls in ADAPTERS):
         return f"{voice} (tải từ trang)"
+    if custom_voices.is_clone_id(voice):  # a voice clone: its name, or that it was deleted
+        clone = custom_voices.get_custom_voice(voice)
+        return clone.label if clone else "🎙 (giọng nhân bản đã xoá)"
     return (pretty or {}).get(voice, voice)
 
 
