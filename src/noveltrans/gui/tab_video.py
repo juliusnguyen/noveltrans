@@ -363,7 +363,8 @@ class VideoTab(QWidget):
         self.video_layout.setToolTip(
             "Máy phát nhạc: ảnh nền trong khung, đĩa than xoay, cột sóng nhạc.\n\n"
             "VTuber: avatar đội mặt nạ sói kể chuyện, nhép miệng theo giọng đọc, gật đầu "
-            "hoặc liếc đi khi ngắt câu; lời đọc hiện thành tin nhắn trong khung chat kiểu "
+            "hoặc liếc đi khi ngắt câu, đổi biểu cảm (cười, ngạc nhiên, buồn, tò mò) kèm "
+            "bong bóng emote theo nội dung câu; lời đọc hiện thành tin nhắn trong khung chat kiểu "
             "livestream. Ảnh nền được làm mờ phía sau. Render chậm hơn (avatar được vẽ "
             "từng khung hình)."
         )
