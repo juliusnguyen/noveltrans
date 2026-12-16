@@ -21,6 +21,7 @@ stale one is flagged on the row instead of overwritten.
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from types import SimpleNamespace
 
 from PySide6.QtCore import QDateTime, Qt, QTimer, QUrl
@@ -57,6 +58,7 @@ from PySide6.QtWidgets import (
 
 from noveltrans import video_settings
 from noveltrans.config import LLM_ENGINES, AppConfig, translator_labels
+from noveltrans.gui.copy_video_settings_dialog import CopyVideoSettingsDialog
 from noveltrans.gui.job_popup import BROWSER_PAUSE_HINT
 from noveltrans.gui.jobs import job_registry
 from noveltrans.gui.keep_awake import track_worker
@@ -87,6 +89,7 @@ from noveltrans.gui.workers import (
     YouTubeUploadWorker,
 )
 from noveltrans.storage import NovelProject
+from noveltrans.storage.library import Library
 from noveltrans.tts.player_skin import DEFAULT_PHOTO_FOCUS, DEFAULT_PHOTO_ZOOM
 from noveltrans.tts.description import (
     YOUTUBE_DESCRIPTION_CHAR_LIMIT,
@@ -183,6 +186,13 @@ class VideoTab(QWidget):
         # --- top row: novel + voice
         self.picker = ProjectPicker()
         self.picker.project_selected.connect(self._on_project_selected)
+        self.copy_settings_button = QPushButton("Sao chép cài đặt từ truyện khác…")
+        self.copy_settings_button.setToolTip(
+            "Chép các thiết lập video (ảnh bìa, ảnh nền, chữ, tuỳ chọn xuất) từ một truyện "
+            "khác vào truyện đang mở."
+        )
+        self.copy_settings_button.setEnabled(False)
+        self.copy_settings_button.clicked.connect(self._open_copy_settings_dialog)
 
         self.voice_combo = QComboBox()
         self.voice_combo.setMinimumWidth(200)
@@ -194,6 +204,7 @@ class VideoTab(QWidget):
         top_row = QHBoxLayout()
         top_row.addWidget(QLabel("Truyện:"))
         top_row.addWidget(self.picker, stretch=1)
+        top_row.addWidget(self.copy_settings_button)
         top_row.addWidget(QLabel("Giọng đọc:"))
         top_row.addWidget(self.voice_combo)
 
@@ -3290,10 +3301,72 @@ class VideoTab(QWidget):
             self.refresh_projects()
         super().showEvent(event)
 
+    def _open_copy_settings_dialog(self) -> None:
+        """Copy a chosen group of video settings from another novel onto the open one (137).
+
+        Writes once to the open novel's meta.json. The global config is left alone: copying
+        a novel's look must not change the habits new novels inherit.
+        """
+        if self.project is None:
+            return
+        library = Library(self.config.library_dir)
+        here = str(self.project.path)
+        sources = []
+        for folder in library.list_projects():
+            if str(folder) == here:
+                continue
+            meta = library.project_meta(folder)
+            # A novel never opened on the Video tab has nothing to copy; offering it would
+            # reset this novel to defaults. Those are left out of the list.
+            if meta.video_settings:
+                sources.append((meta.novel_label(), str(folder)))
+        sources.sort(key=lambda row: row[0].casefold())
+
+        def changes(source_path: str, groups: set[str]) -> int:
+            stored = library.project_meta(Path(source_path)).video_settings
+            payload = video_settings.copy_payload(stored, groups, self.config)
+            return video_settings.changed_count(
+                self.project.meta.video_settings, payload, self.config
+            )
+
+        dialog = CopyVideoSettingsDialog(sources, changes, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        source_label = next(label for label, path in sources if path == dialog.source_path)
+        stored = library.project_meta(Path(dialog.source_path)).video_settings
+        payload = video_settings.copy_payload(stored, dialog.groups, self.config)
+
+        # A copied path may not exist on this machine. Say so, but let the user decide:
+        # the file may be on a drive that is simply not mounted right now.
+        missing = [
+            value
+            for key in ("video_image_path", "video_thumbnail_image")
+            if (value := payload.get(key)) and not Path(value).is_file()
+        ]
+        if missing and QMessageBox.question(
+            self,
+            "Ảnh không tìm thấy",
+            "Không tìm thấy các ảnh sau trên máy này:\n"
+            + "\n".join(missing)
+            + "\n\nVẫn sao chép?",
+        ) != QMessageBox.StandardButton.Yes:
+            return
+
+        self.project.save_video_settings(payload)
+        self._apply_video_settings(
+            video_settings.effective(self.project.meta.video_settings, self.config)
+        )
+        self._maybe_refresh_preview()
+        message = f"Đã sao chép {len(payload)} thiết lập từ “{source_label}”."
+        if "cover" in dialog.groups:
+            message += " Ảnh bìa chưa được tạo lại — bấm “Tạo lại tất cả ảnh bìa” nếu cần."
+        self.status_label.setText(message)
+
     def _on_project_selected(self, path: str) -> None:
         if self.project is not None:
             self.project.close()
             self.project = None
+        self.copy_settings_button.setEnabled(bool(path))
         if path:
             self.project = NovelProject.open(path)
             total = self.project.counts()["total"]
