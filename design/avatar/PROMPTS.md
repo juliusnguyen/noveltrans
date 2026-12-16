@@ -168,7 +168,12 @@ Theo kế hoạch tách lớp của skill `nano-banana-live2d` (tóc sau/tóc d�
   - `headXform`: quay 2.5D theo độ sâu và hệ số "phồng" ở giữa mặt; đầu đi theo cổ; tóc rủ giữ hướng xuống khi nghiêng.
   - `hairSwing`: mỗi phần tóc một lò xo tắt dần, bị kéo bởi vận tốc đầu/thân, cộng sóng gợn rất nhẹ, nên tóc trễ theo rồi dừng chứ không tự lắc.
   - Khác skill vì lớp ở đây là edit-cut: đầu không phải lớp riêng nên lớp thân theo đầu phía trên cằm và theo thân dưới cổ (y 462–505); bản đồ độ sâu mượt thay cho bảng độ sâu theo bộ phận (kính và mắt 0,55, miệng 0,5, mặt nạ 0,25, mặt 0); biến dạng bằng warp ngược trên ảnh thay cho lưới WebGL; tròng mắt di chuyển 0,12/0,10 kích thước mắt (runtime 0,2/0,22) vì tròng mắt ở đây lớn.
-- Xem thử: `rig_preview.mp4` (15 giây, miệng giả lập theo chế độ talk của runtime). Dựng khoảng 270 ms một khung 1024 px.
+- Bổ sung theo runtime (đợt 2):
+  - Miệng mở liên tục `mOpen` 0–1 (làm mượt tốc độ 24 như runtime): 8 mức mở dựng sẵn bằng cách ép dọc miệng "ah", giữ môi trên; thay cho 3 khung cố định. Runtime trộn mờ từ miệng khép, ở đây chuyển thẳng sang mức hẹp nhất vì trộn mờ làm lộ nét cười qua khe miệng.
+  - Chớp mắt có khung giữa (`blinkXform`): mắt mở ép dẹt về đường mí ở 62% chiều cao mắt, mắt nhắm nằm bên dưới, mắt mở mờ dần ở độ mở 0,06–0,18; chu kỳ tam giác 0,16 giây.
+  - Tóc dài tách thành lọn trái và phải, mỗi lọn một lò xo (độ cứng 0,91 và 1,07 lần, pha khác nhau), cộng lò xo tóc mái; lực gió và sóng gợn theo runtime.
+  - Động tác `nod`, `tilt`, `breeze` (công thức `MOTIONS` của runtime): ngẫu nhiên mỗi 12–25 giây khi idle, và `Motion.play("nod")` theo yêu cầu (bản xem thử gật đầu ở cuối 60% số câu).
+- Xem thử: `rig_preview.mp4` (30 giây, miệng giả lập theo chế độ talk của runtime). Dựng khoảng 270 ms một khung 1024 px.
 - Tạo lại:
   ```
   P=.venv/bin/python
