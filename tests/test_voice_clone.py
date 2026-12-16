@@ -307,3 +307,20 @@ def test_audio_source_label_names_clones():
     assert audio_source_label(voice.id) == "🎙 Anh Minh (giọng nhân bản)"
     assert audio_source_label("clone:00000000") == "🎙 (giọng nhân bản đã xoá)"
     assert audio_source_label("Ngọc Huyền", {"Ngọc Huyền": "⭐ Ngọc Huyền"}) == "⭐ Ngọc Huyền"
+
+
+def test_clone_worker_runs_as_a_thread(qapp, tmp_path):
+    """Regression: an attribute named `start` hid QThread.start(), so “Tạo giọng” crashed."""
+    from PySide6.QtCore import Qt
+
+    from noveltrans.gui.workers import CloneVoiceWorker
+
+    src = _wav(tmp_path / "sample.wav", 5.0)
+    worker = CloneVoiceWorker(src, "Giọng thread", start=1.0)
+    assert callable(worker.start) and worker.start_at == 1.0
+    done = []
+    worker.done.connect(done.append, type=Qt.ConnectionType.DirectConnection)
+    with patch("noveltrans.tts.get_tts_engine", return_value=_FakeEngine()):
+        worker.start()
+        assert worker.wait(20000)
+    assert len(done) == 1

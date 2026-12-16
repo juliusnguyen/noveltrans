@@ -3698,7 +3698,7 @@ class CloneVoiceWorker(QThread):
         super().__init__(parent)
         self.src_path = Path(src_path)
         self.name = name
-        self.start = start
+        self.start_at = start  # not `self.start`: that would hide QThread.start()
         self.denoise = denoise
         self.precision = precision
         self.device = device
@@ -3722,7 +3722,7 @@ class CloneVoiceWorker(QThread):
             self.progress.emit("Đang chuẩn hoá file mẫu…")
             ref = tmp / "reference.wav"
             seconds = prepare_reference_audio(
-                self.src_path, ref, self.start, custom_voices.REF_KEEP_SECONDS)
+                self.src_path, ref, self.start_at, custom_voices.REF_KEEP_SECONDS)
             if seconds < custom_voices.REF_MIN_SECONDS:
                 self.failed.emit(
                     f"Mẫu quá ngắn ({seconds:.1f} giây) — cần ít nhất "
