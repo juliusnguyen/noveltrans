@@ -2627,7 +2627,7 @@ class VideoTab(QWidget):
         layout.addWidget(QLabel("Tags:"))
         layout.addWidget(tags_edit)
         layout.addWidget(tags_copy)
-        self._add_commentary_editors(layout, window, part_num, whole_novel)
+        self._add_commentary_editors(layout, window, part_num, whole_novel, desc_edit)
 
         open_thumb = QPushButton("Mở ảnh bìa")
         open_thumb.setEnabled(self._part_sidecar(window, whole_novel, ".jpg").is_file())
@@ -2659,7 +2659,8 @@ class VideoTab(QWidget):
 
         dialog.exec()
 
-    def _add_commentary_editors(self, layout, window, part_num, whole_novel) -> None:
+    def _add_commentary_editors(self, layout, window, part_num, whole_novel,
+                                desc_edit=None) -> None:
         """The detail dialog's entry to the intro / channel commentary preview (140)."""
         if self._is_source_edition():
             return
@@ -2669,8 +2670,13 @@ class VideoTab(QWidget):
         button.setToolTip(
             "Xem tóm tắt từng chương, đọc / sửa / viết lại lời giới thiệu và bình luận "
             "của kênh, nghe thử bằng giọng của truyện — trước khi render.")
-        button.clicked.connect(
-            lambda: self._open_commentary_dialog(window, part_num, whole_novel))
+        def _open() -> None:
+            self._open_commentary_dialog(window, part_num, whole_novel)
+            desc = self._part_sidecar(window, whole_novel, ".txt")
+            if desc_edit is not None and desc.is_file():
+                desc_edit.setPlainText(desc.read_text(encoding="utf-8"))
+
+        button.clicked.connect(_open)
         note = QLabel("Đã có kịch bản." if has else "Chưa có — tạo khi bấm “Tạo video”, "
                       "hoặc mở để xem trước.")
         row = QHBoxLayout()
@@ -2704,6 +2710,9 @@ class VideoTab(QWidget):
             tts_settings=self._commentary_tts_settings(), parent=self,
         )
         dialog.exec()
+        # An edited intro changes the description's "Nội dung phần này" line of a part
+        # already rendered — rewrite its .txt now rather than on the next novel open.
+        self._resync_descriptions_and_report()
 
     def _open_part_dir(self, window, whole_novel) -> None:
         """Open the folder holding just this part's video + sidecars (created if missing)."""

@@ -398,3 +398,21 @@ def test_cached_summaries_reads_db_only(project, tmp_path):
                        complete=FakeLLM(), novel_title="K", channel="F", part_num=1)
     rows = cached_summaries(project, project.chapters())
     assert [i for i, _l, _s in rows] == [0, 1, 2] and all(s for _i, _l, s in rows)
+
+
+def test_description_keeps_the_rendered_length_after_a_revoice(project, tmp_path):
+    from noveltrans.tts.commentary_pipeline import narrate_piece, save_script
+
+    out = tmp_path / "part" / "part.mp4"
+    _prepare(project, out, FakeLLM(), FakeNarrator())
+    C.set_in_video(out, True)
+    rendered = C.commentary_segments(out, rendered_only=True)[0].seconds
+    save_script(out, "intro", "Bản sửa.\n\nMột đoạn giới thiệu khác hẳn cho phần này.")
+    narrator = FakeNarrator()
+    narrator.calls = ["x"] * 5  # a different length than the rendered take
+    narrate_piece(out, "intro", voice="Ngọc Lan", audio_settings={"speed": 1.0},
+                  narrate=narrator)
+    assert C.read_manifest(out).intro.seconds != rendered
+    assert C.commentary_segments(out, rendered_only=True)[0].seconds == rendered
+    C.set_in_video(out, True)  # the next render picks up the new take
+    assert C.commentary_segments(out, rendered_only=True)[0].seconds != rendered

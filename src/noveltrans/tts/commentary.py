@@ -245,6 +245,10 @@ class Piece:
     audio: str = ""  # file name beside the video
     audio_key: str = ""
     seconds: float = 0.0
+    # Its length inside the rendered .mp4, fixed at render time: a later re-voice (the
+    # preview's "Nghe thử") changes `seconds` but not the video already made, and the
+    # description's timestamps must describe the video.
+    video_seconds: float = 0.0
 
 
 @dataclass
@@ -294,9 +298,12 @@ def write_manifest(out_path: Path, manifest: CommentaryManifest) -> None:
 def set_in_video(out_path: Path, value: bool) -> None:
     """Record whether the part's freshly rendered video has the commentary in it."""
     manifest = read_manifest(out_path)
-    if manifest is not None and manifest.in_video != value:
-        manifest.in_video = value
-        write_manifest(out_path, manifest)
+    if manifest is None:
+        return
+    manifest.in_video = value
+    for piece in (manifest.intro, manifest.outro):
+        piece.video_seconds = piece.seconds if value else 0.0
+    write_manifest(out_path, manifest)
 
 
 def commentary_segments(out_path: Path, speaker: str = "", *, rendered_only: bool = False):
@@ -309,6 +316,13 @@ def commentary_segments(out_path: Path, speaker: str = "", *, rendered_only: boo
         return None, None
     out = []
     for piece in (manifest.intro, manifest.outro):
+        if rendered_only:  # what the video holds — the audio file may have moved on
+            if piece.video_seconds <= 0:
+                return None, None
+            out.append(MergeSegment(path=Path(out_path).parent / piece.audio,
+                                    seconds=piece.video_seconds, title=piece.title,
+                                    speaker=speaker))
+            continue
         path = Path(out_path).parent / piece.audio if piece.audio else None
         if path is None or not path.is_file() or piece.seconds <= 0:
             return None, None
