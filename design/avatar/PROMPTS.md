@@ -162,12 +162,13 @@ Theo kế hoạch tách lớp của skill `nano-banana-live2d` (tóc sau/tóc d�
 - `make_rig_layers.py` tạo `rig/` (RGBA 1024x1024, khớp từng pixel): `body`, `hair`, `forehead`, `bangs`, `eye_white`, `iris`, `sclera` (mặt nạ), cùng `eyes_closed`, `mouth_half`, `mouth_open`. Lớp tóc chỉ giữ pixel màu tóc (tối, ít bão hòa) để không kéo theo mảnh áo hay da lộ giữa các sợi tóc.
 - `rig.py`: dựng từng khung hình. Tóc dài đung đưa theo sóng (không động phần đỉnh, mạnh dần xuống đuôi), tóc mái lay nhẹ, mắt liếc ngẫu nhiên (video không có chuột), chớp mắt ngẫu nhiên (đôi khi chớp hai lần), miệng 0/1/2 do bên gọi truyền vào (sau này lấy theo âm lượng audio).
 - Kiểm tra: tắt chuyển động thì ảnh ghép lệch trung bình 0,67/255 so với ảnh gốc (skill coi 1–2,5 là bình thường); không pixel xanh lá; tóc ở biên độ lớn nhất không hở lỗ; tròng mắt luôn nằm trong lòng trắng; chớp mắt không bóng mờ.
-- Đầu và thân (thêm sau, không cần ảnh mới): sau khi ghép các lớp, `Rig.warp` biến dạng cả khung hình bằng một ánh xạ ngược:
-  - Đầu quay (yaw, tối đa 5°): mặt được "quấn" lên hình trụ bán kính 175 px rồi xoay, nên nét mặt trượt theo hướng quay còn viền đầu gần như đứng yên (2.5D như skill, nhưng góc nhỏ vì chỉ có một góc nhìn thẳng).
-  - Đầu nghiêng (roll, tối đa 2°) quanh cổ; chuyển động của đầu giảm dần về 0 qua vùng cổ (y 470–525) để cổ uốn chứ không rách.
-  - Thân lắc quanh hông (tối đa 0,6°) và thở (vai nâng 1,8 px, chu kỳ 4,2 giây).
-  - `Idle.motion`: mắt liếc trước, đầu quay theo hướng nhìn chậm hơn (hằng số thời gian 0,5 giây), cộng dao động chậm; đầu hơi nghiêng ngược chiều quay.
-- Xem thử: `rig_preview.mp4` (15 giây, miệng giả lập). Dựng khoảng 165 ms một khung 1024 px.
+- Chuyển động (`rig.py`) port từ runtime web của skill (`skills/nano-banana-live2d/assets/viewer/runtime.js`), không cần ảnh mới:
+  - Tham số `ax` (quay), `ay` (gật), `az` (nghiêng, độ), `bx` (lắc thân), `bz` (vặn mình), `ebx/eby` (mắt) được làm mượt dần về đích theo tốc độ `RATE` của runtime; mục tiêu idle là các sóng sin chậm của runtime (`ax` ≈ ±0,47, `az` ±4°, `bx = 0,45·ax`, `bz` ±0,3), mắt liếc tới điểm ngẫu nhiên mỗi 1,2–3,4 giây, khi nói đầu nhún nhẹ.
+  - `bodyXform`: thân uốn chứ không xoay (độ lệch tăng theo bình phương độ cao, sách và tay gần như đứng yên), thở (ngực nâng và nở, chu kỳ 3,6 giây), vặn mình (một bên rộng ra, bên kia hẹp lại).
+  - `headXform`: quay 2.5D theo độ sâu và hệ số "phồng" ở giữa mặt; đầu đi theo cổ; tóc rủ giữ hướng xuống khi nghiêng.
+  - `hairSwing`: mỗi phần tóc một lò xo tắt dần, bị kéo bởi vận tốc đầu/thân, cộng sóng gợn rất nhẹ, nên tóc trễ theo rồi dừng chứ không tự lắc.
+  - Khác skill vì lớp ở đây là edit-cut: đầu không phải lớp riêng nên lớp thân theo đầu phía trên cằm và theo thân dưới cổ (y 462–505); bản đồ độ sâu mượt thay cho bảng độ sâu theo bộ phận (kính và mắt 0,55, miệng 0,5, mặt nạ 0,25, mặt 0); biến dạng bằng warp ngược trên ảnh thay cho lưới WebGL; tròng mắt di chuyển 0,12/0,10 kích thước mắt (runtime 0,2/0,22) vì tròng mắt ở đây lớn.
+- Xem thử: `rig_preview.mp4` (15 giây, miệng giả lập theo chế độ talk của runtime). Dựng khoảng 270 ms một khung 1024 px.
 - Tạo lại:
   ```
   P=.venv/bin/python

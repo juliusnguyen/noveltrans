@@ -1,15 +1,29 @@
 """Live2D-style 2D rig for the avatar, rendered frame by frame.
 
-A video has no mouse, so instead of following the cursor the eyes glance at random
-targets; the long hair and the bangs sway; the eyes blink at random intervals; the
-mouth takes one of three states (0 closed, 1 half, 2 open) from the caller, e.g.
-from the audio level.
+The motion model is a port of the nano-banana-live2d skill's web runtime
+(EvoLinkAI/Awesome-Nano-Banana-3-usecases-library,
+skills/nano-banana-live2d/assets/viewer/runtime.js):
 
-Layers come from make_rig_layers.py (all RGBA, master size, pixel-registered).
-Draw order: body, forehead, eye whites, irises (clipped to the sclera), closed
-eyes, mouth, bangs, long hair.
+- Parameters (head turn ax, nod ay, tilt az in degrees, body sway bx, twist bz,
+  gaze ebx/eby) ease towards their targets every frame at the runtime's rates.
+- Idle targets are the runtime's slow sines; glances jump to random targets.
+- bodyXform: the body bends rather than rotates (the shift grows with the square
+  of the height above the bottom edge), breathes (chest rises and widens), and
+  twists (one side widens while the other narrows).
+- headXform: 2.5D turn by depth, strongest at the face centre (bulge); the head
+  rides on the neck; hanging hair keeps pointing down when the head tilts.
+- hairSwing: one damped spring per hair part, driven by head and body velocity,
+  plus a faint travelling wave, so the hair lags and settles instead of waving
+  on its own.
 
-    rig.py preview <rig_dir> <out.mp4> [--seconds 10] [--size 512]
+Differences, because these layers come from edit-cuts rather than separate parts:
+the head is not a layer of its own, so the body layer follows the head above the
+chin and the body below the neck, and a smooth depth map stands in for per-part
+depths (glasses and eyes 0.55, mouth 0.5, mask 0.25, face 0). Deformation is an
+inverse warp of the raster (fixed-point inverse of the forward transforms)
+instead of a WebGL mesh. A video has no pointer, so it always runs in idle mode.
+
+    rig.py preview <rig_dir> <out.mp4> [--seconds 15] [--size 720]
 """
 
 from __future__ import annotations
@@ -18,32 +32,30 @@ import argparse
 import math
 import random
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFilter
 
-# Sway, in master pixels and seconds.
-HAIR_TOP, HAIR_BOTTOM = 330, 800  # no sway at the top, full sway at the bottom
-HAIR_AMP, HAIR_PERIOD, HAIR_WAVE = 5.0, 3.4, 0.010  # wave: phase per pixel down the hair
-BANGS_TOP, BANGS_BOTTOM = 228, 330
-BANGS_AMP, BANGS_PERIOD = 1.2, 2.9
-# Gaze range of the irises, master pixels.
-GAZE_X, GAZE_Y = 4.0, 1.5
+W = H = 1024.0
+# Landmarks, master pixels (the runtime's rig.json `landmarks`).
+HC = (512.0, 330.0)  # head centre
+RX, RY = 130.0, 150.0  # face radii
+PV = (512.0, 480.0)  # head pivot (neck)
+NECK_Y = 470.0
+NECK_TOP = NECK_Y - 450 * 0.06  # runtime: neckY - head.h * 0.06
+HEAD_W0, HEAD_W1 = 462.0, 505.0  # body layer: head above, body below, blended between
+EYES = {"L": (457.0, 343.0, 55.0, 40.0), "R": (567.0, 333.0, 60.0, 40.0)}  # cx, cy, w, h
+BACK_HAIR = (300.0, 500.0)  # root y, length
+FRONT_HAIR = (228.0, 100.0)
+# Tuning (runtime `tuning` and settings, 1 = default).
+TURN, BREATH, HAIR_SWING, PHYSICS = 1.0, 1.0, 1.0, 1.0
+# The irises here are large for the eye, so gaze travel is scaled down from the
+# runtime's 0.2 / 0.22 of the eye box.
+GAZE_KX, GAZE_KY = 0.12, 0.10
 
-# Head and body motion (2.5D, one front view: small angles only).
-HEAD_CX, HEAD_CY = 512.0, 290.0  # centre of the head (mask included)
-HEAD_RX, HEAD_RY = 240.0, 300.0  # head region; motion fades out beyond it
-YAW_R = 175.0  # radius of the cylinder the face is wrapped on for yaw
-YAW_MAX = math.radians(5.0)
-NECK_PIVOT = (512.0, 500.0)  # head roll pivot
-NECK_TOP, NECK_BOTTOM = 470.0, 525.0  # head motion fades to none across the neck
-ROLL_MAX = math.radians(2.0)
-HIP_PIVOT = (512.0, 1010.0)  # body sway pivot
-SWAY_MAX = math.radians(0.6)
-BREATH_AMP, BREATH_PERIOD = 1.8, 4.2  # px the shoulders rise; seconds
-BREATH_TOP, BREATH_BOTTOM = 420.0, 900.0  # full rise above, none below
+RATE = {"ax": 7, "ay": 7, "az": 6, "bx": 4, "bz": 4, "ebx": 16, "eby": 16}
 
 
 def load(path: Path) -> np.ndarray:
@@ -53,31 +65,13 @@ def load(path: Path) -> np.ndarray:
     return a
 
 
-def over(dst: np.ndarray, src: np.ndarray, k: float = 1.0) -> None:
-    """In-place premultiplied src-over, with an extra opacity k."""
-    if k <= 0:
-        return
-    s = src * k if k < 1 else src
-    dst *= 1 - s[..., 3:4]
-    dst += s
+def over(dst: np.ndarray, src: np.ndarray) -> None:
+    """In-place premultiplied src-over."""
+    dst *= 1 - src[..., 3:4]
+    dst += src
 
 
-def shift_rows(layer: np.ndarray, dx: np.ndarray, y0: int, y1: int) -> np.ndarray:
-    """Shift rows y0..y1 horizontally by dx[y] (fractional, linear interpolation)."""
-    out = layer.copy()
-    h, w, _ = layer.shape
-    rows = layer[y0:y1]
-    xs = np.arange(w, dtype=np.float32)[None, :] - dx[y0:y1, None]
-    x0 = np.floor(xs).astype(np.int32)
-    t = (xs - x0)[..., None]
-    x0c = np.clip(x0, 0, w - 1)
-    x1c = np.clip(x0 + 1, 0, w - 1)
-    r = np.arange(y1 - y0)[:, None]
-    out[y0:y1] = rows[r, x0c] * (1 - t) + rows[r, x1c] * t
-    return out
-
-
-def smoothstep(e0: float, e1: float, x: np.ndarray) -> np.ndarray:
+def smoothstep(e0: float, e1: float, x):
     u = np.clip((x - e0) / (e1 - e0), 0, 1)
     return u * u * (3 - 2 * u)
 
@@ -85,31 +79,182 @@ def smoothstep(e0: float, e1: float, x: np.ndarray) -> np.ndarray:
 def sample(img: np.ndarray, sx: np.ndarray, sy: np.ndarray) -> np.ndarray:
     """Bilinear sample of a premultiplied RGBA image; outside is transparent."""
     h, w, _ = img.shape
+    pad = np.zeros((h + 2, w + 2, 4), dtype=img.dtype)
+    pad[1:-1, 1:-1] = img
     x0 = np.floor(sx).astype(np.int32)
     y0 = np.floor(sy).astype(np.int32)
     tx = (sx - x0)[..., None]
     ty = (sy - y0)[..., None]
-    pad = np.zeros((h + 2, w + 2, 4), dtype=img.dtype)
-    pad[1:-1, 1:-1] = img
-    x0p = np.clip(x0 + 1, 0, w + 1)
-    x1p = np.clip(x0 + 2, 0, w + 1)
-    y0p = np.clip(y0 + 1, 0, h + 1)
-    y1p = np.clip(y0 + 2, 0, h + 1)
-    top = pad[y0p, x0p] * (1 - tx) + pad[y0p, x1p] * tx
-    bot = pad[y1p, x0p] * (1 - tx) + pad[y1p, x1p] * tx
+    xa, xb = np.clip(x0 + 1, 0, w + 1), np.clip(x0 + 2, 0, w + 1)
+    ya, yb = np.clip(y0 + 1, 0, h + 1), np.clip(y0 + 2, 0, h + 1)
+    top = pad[ya, xa] * (1 - tx) + pad[ya, xb] * tx
+    bot = pad[yb, xa] * (1 - tx) + pad[yb, xb] * tx
     return top * (1 - ty) + bot * ty
 
 
+# ------------------------------------------------------------------ parameters
+
+
 @dataclass
-class State:
-    t: float
+class Spring:
+    k: float
+    c: float
+    x: float = 0.0
+    v: float = 0.0
+
+    def step(self, target: float, dt: float, force: float = 0.0) -> None:
+        a = -self.k * (self.x - target) - self.c * self.v + force
+        self.v += a * dt
+        self.x += self.v * dt
+
+
+@dataclass
+class Pose:
+    t: float = 0.0
+    ax: float = 0.0
+    ay: float = 0.0
+    az: float = 0.0  # degrees
+    bx: float = 0.0
+    bz: float = 0.0
+    ebx: float = 0.0
+    eby: float = 0.0
+    breath: float = 0.0  # 0..1
+    blink: bool = False
     mouth: int = 0  # 0 closed, 1 half, 2 open
-    blink: float = 0.0  # 0 open .. 1 closed; drawn closed from 0.35
-    gaze: tuple[float, float] = (0.0, 0.0)  # -1..1
-    yaw: float = 0.0  # -1..1, head turn (positive: towards the viewer's right)
-    roll: float = 0.0  # -1..1, head tilt
-    sway: float = 0.0  # -1..1, upper body lean
-    breath: float = 0.0  # -1..1, chest and shoulders down..up
+    hair_back: float = 0.0  # spring positions
+    hair_front: float = 0.0
+    hair_y: float = 0.0
+
+
+@dataclass
+class Motion:
+    """Idle controller: the runtime's idle targets, easing, blinking and springs."""
+
+    seed: int = 7
+    P: dict = field(default_factory=lambda: {k: 0.0 for k in RATE})
+    t: float = 0.0
+
+    def __post_init__(self):
+        self.rng = random.Random(self.seed)
+        self.look = {"next": 0.0, "x": 0.0, "y": 0.0}
+        self.blink = {"next": 2.0, "t": -1.0}
+        self.prev = {k: 0.0 for k in ("ax", "ay", "bx", "bz")}
+        self.hairS = Spring(42, 5.5)
+        self.hairY = Spring(60, 7)
+        # every swinging part has its own spring, so strands never move in lockstep
+        self.back = Spring(30 * 0.94, 4.2)
+        self.front = Spring(46 * 1.07, 5.5)
+
+    def step(self, dt: float, talking: bool = False, mouth: int = 0) -> Pose:
+        self.t += dt
+        t, rng, P = self.t, self.rng, self.P
+        TG = {
+            "ax": 0.35 * math.sin(t * 0.37) + 0.12 * math.sin(t * 0.91 + 1),
+            "ay": 0.18 * math.sin(t * 0.29 + 2),
+            "az": 4 * math.sin(t * 0.23),
+            "bz": 0.3 * math.sin(t * 0.19 + 1),
+        }
+        TG["bx"] = TG["ax"] * 0.45
+        if t > self.look["next"]:
+            self.look = {"next": t + 1.2 + rng.random() * 2.2,
+                         "x": (rng.random() * 2 - 1) * 0.7, "y": (rng.random() * 2 - 1) * 0.45}
+        if talking:
+            TG["ay"] += 0.07 * math.sin(t * 5.3)
+        TG["ebx"] = self.look["x"] + TG["ax"] * 0.5
+        TG["eby"] = self.look["y"] + TG["ay"] * 0.5
+        for k, r in RATE.items():
+            P[k] += (TG[k] - P[k]) * (1 - math.exp(-dt * r))
+
+        # blink: 0.16 s, next in 2.2-5.4 s, 15% chance of a double blink
+        b = self.blink
+        if b["t"] < 0 and t > b["next"]:
+            b["t"] = 0.0
+        closed = False
+        if b["t"] >= 0:
+            b["t"] += dt
+            closed = 0.03 < b["t"] < 0.13  # snapped: no half-mixed eyes
+            if b["t"] >= 0.16:
+                b["t"] = -1.0
+                b["next"] = t + (0.25 if rng.random() < 0.15 else 2.2 + rng.random() * 3.2)
+
+        breath = 0.5 + 0.5 * math.sin(t * 2 * math.pi / 3.6)
+
+        # physics: springs driven by head/body velocity
+        inv = 1 / max(dt, 1e-3)
+        v = {k: (P[k] - self.prev[k]) * inv for k in self.prev}
+        self.prev = {k: P[k] for k in self.prev}
+        hairT = -(P["ax"] * 0.18 + P["bx"] * 0.15 + P["az"] / 30 + P["bz"] * 0.12)
+        sub, h = 4, min(dt, 0.05) / 4
+        ph = PHYSICS
+        for _ in range(sub):
+            self.hairS.step(hairT, h, (-v["ax"] * 2.2 - v["bx"] * 1.5) * ph)
+            self.hairY.step(0, h, (-v["ay"] * 1.2) * ph)
+            for sp in (self.back, self.front):
+                sp.step(hairT, h, (-v["ax"] * 2.2 - v["bx"] * 1.5 - v["bz"] * 1.2) * ph)
+
+        return Pose(t=t, breath=breath, blink=closed, mouth=mouth,
+                    hair_back=self.back.x, hair_front=self.front.x, hair_y=self.hairY.x,
+                    **{k: P[k] for k in RATE})
+
+
+# ------------------------------------------------------------------ transforms
+
+
+def neck_offset(p: Pose) -> tuple[float, float]:
+    return (p.bx * W * 0.014 + p.bz * W * 0.01,
+            -p.breath * H * 0.0045 * BREATH)
+
+
+def body_xform(x, y, p: Pose):
+    t = np.clip((H - y) / max(1.0, H - NECK_TOP), 0, 1)
+    X = x + p.bx * W * 0.014 * t * t + p.bz * W * 0.01 * t
+    Y = y - p.breath * H * 0.0045 * t * BREATH
+    dx = X - W / 2
+    # twist: one side of the torso widens while the other narrows
+    X = W / 2 + dx * (1 + p.breath * 0.0035 * t * BREATH
+                      + p.bz * 0.035 * t * np.sign(dx) * np.minimum(1, np.abs(dx) / (W * 0.12)))
+    return X, Y
+
+
+def head_xform(x, y, depth, p: Pose, hang: bool = False):
+    u, v = (x - HC[0]) / RX, (y - HC[1]) / RY
+    bulge = 1 / (1 + 0.45 * (u * u + v * v))
+    X = x + p.ax * RX * (0.1 + 0.2 * depth) * bulge * TURN
+    Y = y - p.ay * RY * (0.07 + 0.13 * depth) * bulge * TURN
+    # hanging hair keeps pointing down: roll fades out below the head pivot
+    g = 1 - 0.85 * np.clip((y - (PV[1] - RY * 0.6)) / (H * 0.22), 0, 1) if hang else 1.0
+    a = np.radians(p.az) * g
+    c, s = np.cos(a), np.sin(a)
+    dx, dy = X - PV[0], Y - PV[1]
+    ndx, ndy = neck_offset(p)
+    return PV[0] + dx * c - dy * s + ndx, PV[1] + dx * s + dy * c + ndy
+
+
+def hair_swing(x, y, root, length, gain, sx, sy, t):
+    w = np.clip((y - root) / max(1.0, length), 0, 1) ** 1.4
+    # a travelling wave down the strand: the idle shimmer
+    wave = np.sin(t * 1.7 + y * 0.012) * 0.03 * w
+    X = x + (sx + wave) * w * length * 0.2 * gain * HAIR_SWING
+    Y = y - abs(sx) * w * length * 0.02 * HAIR_SWING + sy * w * length * 0.04
+    return X, Y
+
+
+def inverse_warp(img, fwd, box, iters: int = 4):
+    """Render img deformed by the forward map fwd(x, y) -> (X, Y), inside box.
+    The inverse is found by fixed-point iteration (displacements are small and smooth)."""
+    x0, y0, x1, y1 = box
+    gy, gx = np.mgrid[y0:y1, x0:x1].astype(np.float32)
+    sx, sy = gx.copy(), gy.copy()
+    for _ in range(iters):
+        fx, fy = fwd(sx, sy)
+        sx += gx - fx
+        sy += gy - fy
+    out = np.zeros_like(img)
+    out[y0:y1, x0:x1] = sample(img, sx, sy)
+    return out
+
+
+# ------------------------------------------------------------------ rig
 
 
 class Rig:
@@ -119,140 +264,100 @@ class Rig:
                  "mouth_half", "mouth_open", "bangs", "hair"]
         self.L = {n: load(d / f"{n}.png") for n in names}
         self.sclera = np.asarray(Image.open(d / "sclera.png"), dtype=np.float32)[..., None] / 255.0
-        self.h, self.w, _ = self.L["body"].shape
-        ys = np.arange(self.h, dtype=np.float32)
-        self.hair_w = np.clip((ys - HAIR_TOP) / (HAIR_BOTTOM - HAIR_TOP), 0, 1) ** 1.5
-        self.bangs_w = np.clip((ys - BANGS_TOP) / (BANGS_BOTTOM - BANGS_TOP), 0, 1)
-        self.ys = ys
-        gy, gx = np.mgrid[0:self.h, 0:self.w].astype(np.float32)
-        self.gx, self.gy = gx, gy
-        # How much of the head motion each pixel follows: all of it inside the head
-        # region, none below the neck, so the neck bends instead of tearing.
-        e = np.hypot((gx - HEAD_CX) / HEAD_RX, (gy - HEAD_CY) / HEAD_RY)
-        self.head_w = (1 - smoothstep(1.0, 1.35, e)) * (1 - smoothstep(NECK_TOP, NECK_BOTTOM, gy))
-        self.breath_w = 1 - smoothstep(BREATH_TOP, BREATH_BOTTOM, gy)
+        self.depth = self._depth_map()
+        self.boxes = {n: self._bbox(self.L[n], 48) for n in ("bangs", "hair")}
 
-    def warp(self, f: np.ndarray, s: State) -> np.ndarray:
-        """Head yaw and roll, then body sway and breathing, as one inverse map."""
-        if not (s.yaw or s.roll or s.sway or s.breath):
-            return f
-        x, y = self.gx, self.gy
-        # Body (applied last, so inverted first): breathing lifts the upper body,
-        # the sway rotates everything around the hips.
-        y = y + BREATH_AMP * s.breath * self.breath_w
-        a = -SWAY_MAX * s.sway
-        px, py = HIP_PIVOT
-        x, y = (px + (x - px) * math.cos(a) - (y - py) * math.sin(a),
-                py + (x - px) * math.sin(a) + (y - py) * math.cos(a))
-        # Head roll around the neck, weighted.
-        w = self.head_w
-        a = -ROLL_MAX * s.roll
-        px, py = NECK_PIVOT
-        rx = px + (x - px) * math.cos(a) - (y - py) * math.sin(a)
-        ry = py + (x - px) * math.sin(a) + (y - py) * math.cos(a)
-        x, y = x + (rx - x) * w, y + (ry - y) * w
-        # Head yaw: the face is wrapped on a vertical cylinder and turned, so the
-        # features slide towards the turn while the outline stays put.
-        th = YAW_MAX * s.yaw
-        u = np.clip((x - HEAD_CX) / YAW_R, -1, 1)
-        ux = HEAD_CX + YAW_R * np.sin(np.arcsin(u) - th)
-        inside = 1 - smoothstep(0.85, 1.0, np.abs((x - HEAD_CX) / YAW_R))
-        x = x + (ux - x) * w * inside
-        return sample(f, x, y)
+    @staticmethod
+    def _bbox(layer, margin):
+        ys, xs = np.nonzero(layer[..., 3] > 0.01)
+        return (max(0, xs.min() - margin), max(0, ys.min() - margin),
+                min(int(W), xs.max() + margin), min(int(H), ys.max() + margin))
 
-    def render(self, s: State) -> np.ndarray:
+    @staticmethod
+    def _depth_map() -> np.ndarray:
+        """Per-pixel depth for the body layer and the face patches, standing in for
+        the runtime's per-part DEPTH table; blurred so the face stretches smoothly."""
+        img = Image.new("L", (int(W), int(H)), 0)
+        d = ImageDraw.Draw(img)
+        d.rectangle((330, 40, 615, 290), fill=int(0.25 * 255))  # wolf mask (accessory_head)
+        d.ellipse((505 - 22, 385 - 26, 505 + 22, 385 + 26), fill=int(0.45 * 255))  # nose
+        d.ellipse((512 - 42, 425 - 34, 512 + 42, 425 + 34), fill=int(0.5 * 255))  # mouth
+        d.ellipse((512 - 114, 343 - 54, 512 + 114, 343 + 54), fill=int(0.55 * 255))  # eyes + glasses
+        img = img.filter(ImageFilter.GaussianBlur(10))
+        return np.asarray(img, dtype=np.float32) / 255.0
+
+    def render(self, p: Pose) -> np.ndarray:
         L = self.L
+        # Face states and gaze on the rest pose, then deform.
         f = L["body"].copy()
         over(f, L["forehead"])
         over(f, L["eye_white"])
-        # Irises: whole-pixel shift is enough at this scale (a few pixels of travel).
-        gx = int(round(s.gaze[0] * GAZE_X))
-        gy = int(round(s.gaze[1] * GAZE_Y))
-        iris = np.roll(L["iris"], (gy, gx), axis=(0, 1)) * self.sclera
-        over(f, iris)
-        # Snap instead of cross-fading: a 50% mix shows both eyes at once (ghosting).
-        if s.blink >= 0.35:
+        iris = np.zeros_like(L["iris"])
+        for side, (cx, cy, ew, eh) in EYES.items():
+            gx = int(round(p.ebx * ew * GAZE_KX))
+            gy = int(round(-p.eby * eh * GAZE_KY))
+            half = slice(0, int(W) // 2 + 4) if side == "L" else slice(int(W) // 2 - 4, int(W))
+            part = np.zeros_like(L["iris"])
+            part[:, half] = L["iris"][:, half]
+            iris += np.roll(part, (gy, gx), axis=(0, 1))
+        over(f, iris * self.sclera)
+        if p.blink:
             over(f, L["eyes_closed"])
-        if s.mouth == 1:
+        if p.mouth == 1:
             over(f, L["mouth_half"])
-        elif s.mouth == 2:
+        elif p.mouth == 2:
             over(f, L["mouth_open"])
-        ph = 2 * math.pi * s.t
-        bdx = BANGS_AMP * self.bangs_w * math.sin(ph / BANGS_PERIOD + 0.7)
-        over(f, shift_rows(L["bangs"], bdx, BANGS_TOP, BANGS_BOTTOM + 8))
-        hdx = HAIR_AMP * self.hair_w * (
-            np.sin(ph / HAIR_PERIOD - self.ys * HAIR_WAVE)
-            + 0.3 * np.sin(ph / (HAIR_PERIOD * 0.53) - self.ys * HAIR_WAVE * 1.7 + 1.3))
-        over(f, shift_rows(L["hair"], hdx, HAIR_TOP, self.h))
-        return self.warp(f, s)
+
+        depth = self.depth
+
+        def fwd_body(x, y):
+            # x, y cover the whole canvas here, so the depth map lines up by index.
+            xi = np.clip(x, 0, W - 1).astype(np.int32)
+            yi = np.clip(y, 0, H - 1).astype(np.int32)
+            hx, hy = head_xform(x, y, depth[yi, xi], p)
+            bx, by = body_xform(x, y, p)
+            wh = 1 - smoothstep(HEAD_W0, HEAD_W1, y)
+            return bx + (hx - bx) * wh, by + (hy - by) * wh
+
+        out = inverse_warp(f, fwd_body, (0, 0, int(W), int(H)))
+
+        def fwd_front(x, y):
+            x, y = hair_swing(x, y, *FRONT_HAIR, 1.0, p.hair_front, p.hair_y, p.t)
+            return head_xform(x, y, 0.35, p, hang=True)
+
+        def fwd_back(x, y):
+            x, y = hair_swing(x, y, *BACK_HAIR, 0.8, p.hair_back, p.hair_y, p.t)
+            return head_xform(x, y, -0.5, p, hang=True)
+
+        over(out, inverse_warp(L["bangs"], fwd_front, self.boxes["bangs"]))
+        over(out, inverse_warp(L["hair"], fwd_back, self.boxes["hair"]))
+        return out
 
 
-def drift(t: float, periods: tuple[float, ...], phases: tuple[float, ...]) -> float:
-    """Slow, non-repeating looking wobble in about -1..1."""
-    return sum(math.sin(2 * math.pi * t / p + q) for p, q in zip(periods, phases)) / len(periods) * 1.6
+# ------------------------------------------------------------------ preview
 
 
-class Idle:
-    """Random blinks, glances and head/body motion, reproducible from a seed.
-    Call motion() once per frame, in order: the head follows the gaze with lag."""
+class FakeTalk:
+    """The runtime's talk mode: random syllables with short pauses."""
 
-    def __init__(self, seed: int = 7):
+    def __init__(self, seed: int = 3):
         self.rng = random.Random(seed)
-        self.head_follow = 0.0
-        self.last_t = 0.0
-        self.next_blink = self.rng.uniform(1.0, 3.0)
-        self.gaze_from = self.gaze_to = (0.0, 0.0)
-        self.gaze_t0, self.next_gaze = 0.0, self.rng.uniform(1.5, 3.5)
+        self.next, self.target = 0.0, 0.0
 
-    def blink(self, t: float) -> float:
-        dur = 0.18
-        if t > self.next_blink + dur:
-            self.next_blink = t + self.rng.uniform(2.5, 6.0)
-            if self.rng.random() < 0.15:  # sometimes a double blink
-                self.next_blink = t + 0.25
-        u = (t - self.next_blink) / dur
-        return 0.0 if not 0 <= u <= 1 else math.sin(math.pi * u) ** 0.6
-
-    def _eased(self, t: float) -> tuple[float, float]:
-        u = min(1.0, max(0.0, (t - self.gaze_t0) / 0.22))  # quick saccade
-        e = u * u * (3 - 2 * u)
-        return tuple(a + (b - a) * e for a, b in zip(self.gaze_from, self.gaze_to))
-
-    def gaze(self, t: float) -> tuple[float, float]:
-        if t >= self.next_gaze:
-            self.gaze_from = self._eased(t)
-            # Mostly back at the viewer, sometimes a glance aside.
-            self.gaze_to = (0.0, 0.0) if self.rng.random() < 0.45 else (
-                self.rng.uniform(-1, 1), self.rng.uniform(-0.6, 0.6))
-            self.gaze_t0, self.next_gaze = t, t + self.rng.uniform(1.2, 3.5)
-        return self._eased(t)
-
-    def motion(self, t: float) -> dict:
-        gx, _ = self.gaze(t)
-        # The head turns after the eyes, slower (about 0.5 s time constant).
-        dt = max(0.0, t - self.last_t)
-        self.last_t = t
-        self.head_follow += (gx - self.head_follow) * (1 - math.exp(-dt / 0.5))
-        yaw = 0.55 * self.head_follow + 0.45 * drift(t, (9.7, 6.1), (0.3, 2.0))
-        roll = 0.7 * drift(t, (11.3, 7.4), (1.1, 4.2)) - 0.3 * yaw
-        sway = drift(t, (13.1, 8.9), (2.5, 0.4))
-        breath = math.sin(2 * math.pi * t / BREATH_PERIOD)
-        return {"yaw": max(-1, min(1, yaw)), "roll": max(-1, min(1, roll)),
-                "sway": max(-1, min(1, sway)), "breath": breath}
-
-
-def fake_mouth(t: float) -> int:
-    """Talking-like mouth pattern for the preview (the video will use the audio)."""
-    syll = 0.5 + 0.5 * math.sin(2 * math.pi * 4.3 * t) * math.sin(2 * math.pi * 0.9 * t + 1)
-    pause = math.sin(2 * math.pi * 0.23 * t) > 0.75
-    if pause:
-        return 0
-    return 2 if syll > 0.7 else 1 if syll > 0.35 else 0
+    def __call__(self, t: float) -> int:
+        # sentences of ~4 s with ~1.5 s of silence between them
+        if (t % 5.5) > 4.0:
+            return 0
+        if t > self.next:
+            pause = self.rng.random() < 0.12
+            self.next = t + (0.28 + self.rng.random() * 0.3 if pause else 0.08 + self.rng.random() * 0.09)
+            self.target = 0 if pause else 0.2 + self.rng.random() * 0.75
+        return 2 if self.target > 0.6 else 1 if self.target > 0.25 else 0
 
 
 def preview(rig_dir: Path, out: Path, seconds: float, size: int, fps: int = 30) -> None:
-    rig, idle = Rig(rig_dir), Idle()
-    bg = np.zeros((rig.h, rig.w, 3), dtype=np.float32)
+    rig, motion, talk = Rig(rig_dir), Motion(), FakeTalk()
+    bg = np.zeros((int(H), int(W), 3), dtype=np.float32)
     bg[:] = (0.13, 0.13, 0.2)
     cmd = ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
            "-s", f"{size}x{size}", "-r", str(fps), "-i", "-",
@@ -260,7 +365,8 @@ def preview(rig_dir: Path, out: Path, seconds: float, size: int, fps: int = 30) 
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
     for i in range(int(seconds * fps)):
         t = i / fps
-        f = rig.render(State(t, fake_mouth(t), idle.blink(t), idle.gaze(t), **idle.motion(t)))
+        mouth = talk(t)
+        f = rig.render(motion.step(1 / fps, talking=(t % 5.5) <= 4.0, mouth=mouth))
         rgb = bg * (1 - f[..., 3:4]) + f[..., :3]
         img = Image.fromarray((np.clip(rgb, 0, 1) * 255).astype(np.uint8))
         proc.stdin.write(img.resize((size, size), Image.LANCZOS).tobytes())
@@ -275,8 +381,8 @@ def main() -> None:
     v = sub.add_parser("preview")
     v.add_argument("rig_dir", type=Path)
     v.add_argument("out", type=Path)
-    v.add_argument("--seconds", type=float, default=10)
-    v.add_argument("--size", type=int, default=512)
+    v.add_argument("--seconds", type=float, default=15)
+    v.add_argument("--size", type=int, default=720)
     a = p.parse_args()
     preview(a.rig_dir, a.out, a.seconds, a.size)
 
