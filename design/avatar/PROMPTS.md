@@ -162,7 +162,12 @@ Theo kế hoạch tách lớp của skill `nano-banana-live2d` (tóc sau/tóc d�
 - `make_rig_layers.py` tạo `rig/` (RGBA 1024x1024, khớp từng pixel): `body`, `hair`, `forehead`, `bangs`, `eye_white`, `iris`, `sclera` (mặt nạ), cùng `eyes_closed`, `mouth_half`, `mouth_open`. Lớp tóc chỉ giữ pixel màu tóc (tối, ít bão hòa) để không kéo theo mảnh áo hay da lộ giữa các sợi tóc.
 - `rig.py`: dựng từng khung hình. Tóc dài đung đưa theo sóng (không động phần đỉnh, mạnh dần xuống đuôi), tóc mái lay nhẹ, mắt liếc ngẫu nhiên (video không có chuột), chớp mắt ngẫu nhiên (đôi khi chớp hai lần), miệng 0/1/2 do bên gọi truyền vào (sau này lấy theo âm lượng audio).
 - Kiểm tra: tắt chuyển động thì ảnh ghép lệch trung bình 0,67/255 so với ảnh gốc (skill coi 1–2,5 là bình thường); không pixel xanh lá; tóc ở biên độ lớn nhất không hở lỗ; tròng mắt luôn nằm trong lòng trắng; chớp mắt không bóng mờ.
-- Xem thử: `rig_preview.mp4` (12 giây, miệng giả lập).
+- Đầu và thân (thêm sau, không cần ảnh mới): sau khi ghép các lớp, `Rig.warp` biến dạng cả khung hình bằng một ánh xạ ngược:
+  - Đầu quay (yaw, tối đa 5°): mặt được "quấn" lên hình trụ bán kính 175 px rồi xoay, nên nét mặt trượt theo hướng quay còn viền đầu gần như đứng yên (2.5D như skill, nhưng góc nhỏ vì chỉ có một góc nhìn thẳng).
+  - Đầu nghiêng (roll, tối đa 2°) quanh cổ; chuyển động của đầu giảm dần về 0 qua vùng cổ (y 470–525) để cổ uốn chứ không rách.
+  - Thân lắc quanh hông (tối đa 0,6°) và thở (vai nâng 1,8 px, chu kỳ 4,2 giây).
+  - `Idle.motion`: mắt liếc trước, đầu quay theo hướng nhìn chậm hơn (hằng số thời gian 0,5 giây), cộng dao động chậm; đầu hơi nghiêng ngược chiều quay.
+- Xem thử: `rig_preview.mp4` (15 giây, miệng giả lập). Dựng khoảng 165 ms một khung 1024 px.
 - Tạo lại:
   ```
   P=.venv/bin/python
