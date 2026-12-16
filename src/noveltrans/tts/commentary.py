@@ -30,6 +30,10 @@ MANIFEST_VERSION = 1
 INTRO_TITLE = "Giới thiệu"
 OUTRO_TITLE = "Bình luận của kênh"
 COMMENTARY_TITLES = (INTRO_TITLE, OUTRO_TITLE)
+SCRIPT_KEYS = ("intro", "outro")
+TITLES = {"intro": INTRO_TITLE, "outro": OUTRO_TITLE}
+# Reading pace for the length estimate shown while editing (characters per second at 1x).
+CHARS_PER_SECOND = 15.0
 
 # What one chapter summary prompt may carry: longer chapters keep their head and tail.
 SUMMARY_INPUT_CHARS = 8000

@@ -325,3 +325,76 @@ def test_manifest_json_is_readable(tmp_path):
     C.write_manifest(out, C.CommentaryManifest(overview="ổn"))
     data = json.loads((tmp_path / "x.commentary.json").read_text(encoding="utf-8"))
     assert data["overview"] == "ổn" and data["version"] == C.MANIFEST_VERSION
+
+
+# ------------------------------------------------------------------ preview building blocks
+
+
+def test_rewrite_one_piece_keeps_the_other(project, tmp_path):
+    from noveltrans.tts.commentary_pipeline import read_scripts, write_part_scripts
+
+    out = tmp_path / "part" / "part.mp4"
+    kw = dict(novel_title="Kiếm Lai", channel="Fox Novel", part_num=1)
+    write_part_scripts(project, project.chapters(), out, complete=FakeLLM(), **kw)
+    before = read_scripts(out)
+    llm = FakeLLM()
+    write_part_scripts(project, project.chapters(), out, complete=llm, rewrite=("outro",), **kw)
+    assert len(llm.prompts) == 1 and "bình luận riêng" in llm.prompts[0]
+    assert read_scripts(out)["intro"] == before["intro"]
+
+
+def test_refresh_chapters_resummarises_only_those(project, tmp_path):
+    from noveltrans.tts.commentary_pipeline import write_part_scripts
+
+    out = tmp_path / "part" / "part.mp4"
+    kw = dict(novel_title="Kiếm Lai", channel="Fox Novel", part_num=1)
+    write_part_scripts(project, project.chapters(), out, complete=FakeLLM(), **kw)
+    llm = FakeLLM()
+    write_part_scripts(project, project.chapters(), out, complete=llm,
+                       refresh_chapters=(2,), **kw)
+    assert llm.count("Tóm tắt chương") == 1 and len(llm.prompts) == 1
+
+
+def test_saved_edit_survives_chapter_change_and_updates_overview(project, tmp_path):
+    from noveltrans.tts.commentary_pipeline import read_scripts, save_script, write_part_scripts
+
+    out = tmp_path / "part" / "part.mp4"
+    kw = dict(novel_title="Kiếm Lai", channel="Fox Novel", part_num=1)
+    write_part_scripts(project, project.chapters(), out, complete=FakeLLM(), **kw)
+    mine = "Câu mở đầu.\n\nĐoạn giới thiệu do tôi viết lại hoàn toàn cho phần này."
+    save_script(out, "intro", mine)
+    assert C.read_manifest(out).overview.startswith("Đoạn giới thiệu do tôi")
+    project.edit_translation(0, text="Nội dung mới hẳn.")
+    write_part_scripts(project, project.chapters(), out, complete=FakeLLM(), **kw)
+    assert read_scripts(out)["intro"] == mine
+
+
+def test_narrate_piece_reuses_unchanged_audio(project, tmp_path):
+    from noveltrans.tts.commentary_pipeline import narrate_piece, write_part_scripts
+
+    out = tmp_path / "part" / "part.mp4"
+    write_part_scripts(project, project.chapters(), out, complete=FakeLLM(),
+                       novel_title="K", channel="F", part_num=1)
+    narrator = FakeNarrator()
+    for _ in range(2):
+        wav = narrate_piece(out, "intro", voice="v", audio_settings={}, narrate=narrator)
+    assert wav.is_file() and len(narrator.calls) == 1
+    assert C.read_manifest(out).intro.seconds > 0
+
+
+def test_narrate_piece_without_script_fails(tmp_path):
+    from noveltrans.tts.commentary_pipeline import narrate_piece
+
+    with pytest.raises(CommentaryError, match="Chưa có"):
+        narrate_piece(tmp_path / "p.mp4", "outro", voice="v", audio_settings={},
+                      narrate=FakeNarrator())
+
+
+def test_cached_summaries_reads_db_only(project, tmp_path):
+    from noveltrans.tts.commentary_pipeline import cached_summaries, write_part_scripts
+
+    assert [s for _i, _l, s in cached_summaries(project, project.chapters())] == [None] * 3
+    write_part_scripts(project, project.chapters(), tmp_path / "p" / "p.mp4",
+                       complete=FakeLLM(), novel_title="K", channel="F", part_num=1)
+    rows = cached_summaries(project, project.chapters())
+    assert [i for i, _l, _s in rows] == [0, 1, 2] and all(s for _i, _l, s in rows)

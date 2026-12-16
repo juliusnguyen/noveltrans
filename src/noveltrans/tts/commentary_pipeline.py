@@ -52,7 +52,8 @@ def _ask(complete: Complete, prompt: str, clean, check, what: str) -> str:
 
 def summarise_chapters(project, chapters, *, novel_title: str, complete: Complete,
                        progress: Callable[[str], None], cancelled: Callable[[], bool],
-                       engine_label: str = "") -> list[tuple[str, str]]:
+                       engine_label: str = "", refresh: set[int] = frozenset()
+                       ) -> list[tuple[str, str]]:
     """[(chapter label, summary)] for `chapters`, from the DB cache or the LLM."""
     from noveltrans.models import AUDIO_SOURCE_ORIGINAL
 
@@ -64,7 +65,8 @@ def summarise_chapters(project, chapters, *, novel_title: str, complete: Complet
         title, text = chapter.audio_source_text()
         label = title or f"Chương {chapter.index + 1}"
         key = chapter.audio_fingerprint()
-        summary = project.chapter_summary(key, C.PROMPT_VERSION)
+        summary = (None if chapter.index in refresh
+                   else project.chapter_summary(key, C.PROMPT_VERSION))
         if summary is None:
             progress(f"📝 Tóm tắt chương {n}/{len(chapters)}: {label}")
             prompt = C.build_chapter_summary_prompt(
@@ -104,42 +106,81 @@ def build_digest(summaries: list[tuple[str, str]], *, novel_title: str, complete
     return "\n".join(lines)
 
 
-def prepare_part_commentary(
+def _intro_body(script: str) -> str:
+    """The intro without the app's fixed opening line (its first paragraph)."""
+    return script.split("\n\n", 1)[1] if "\n\n" in script else script
+
+
+def cached_summaries(project, chapters) -> list[tuple[int, str, str | None]]:
+    """[(chapter idx, label, summary or None)] from the DB cache only — no LLM."""
+    out = []
+    for chapter in chapters:
+        title, _text = chapter.audio_source_text()
+        out.append((chapter.index, title or f"Chương {chapter.index + 1}",
+                    project.chapter_summary(chapter.audio_fingerprint(), C.PROMPT_VERSION)))
+    return out
+
+
+def read_scripts(out_path: Path) -> dict[str, str]:
+    """{"intro": text, "outro": text} as saved beside the part ("" when missing)."""
+    out = {}
+    for key in C.SCRIPT_KEYS:
+        path = C.sidecar(out_path, f".{key}.txt")
+        out[key] = path.read_text(encoding="utf-8").strip() if path.is_file() else ""
+    return out
+
+
+def save_script(out_path: Path, key: str, text: str) -> None:
+    """Save a (hand-edited) script. Its hash then differs from the AI's, so it is kept."""
+    path = C.sidecar(out_path, f".{key}.txt")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text.strip() + "\n", encoding="utf-8")
+    manifest = C.read_manifest(out_path)
+    if manifest is not None and key == "intro":
+        manifest.overview = C.description_overview(_intro_body(text.strip()))
+        C.write_manifest(out_path, manifest)
+
+
+def write_part_scripts(
     project, chapters, out_path: Path, *, novel_title: str, channel: str,
-    part_num: int | None, voice: str, audio_settings: dict,
-    complete: Complete, narrate: Narrate,
+    part_num: int | None, complete: Complete,
     progress: Callable[[str], None] = lambda _m: None,
     cancelled: Callable[[], bool] = lambda: False,
     engine_label: str = "", model_label: str = "",
-):
-    """Make (or reuse) the part's intro and commentary; returns their MergeSegments
-    (intro, outro), whose `speaker` is the channel."""
+    rewrite: tuple[str, ...] = (), refresh_chapters: tuple[int, ...] = (),
+) -> dict[str, str]:
+    """Write (or keep) the part's intro and commentary scripts; no audio.
+
+    A script is (re)written when it is missing, when it was AI-written for other chapter
+    text, or when its key is in `rewrite` (the preview's "Viết lại"). A hand-edited one is
+    otherwise always kept. `refresh_chapters` (chapter idx) are summarised again even when
+    cached. Returns {"intro": …, "outro": …}."""
     out_path = Path(out_path)
     chapters = list(chapters)
     old = C.read_manifest(out_path) or C.CommentaryManifest()
     src_hash = C.source_hash([c.audio_fingerprint() for c in chapters])
     first, last = chapters[0].index + 1, chapters[-1].index + 1
+    fresh = old.source_hash == src_hash and old.prompt_version == C.PROMPT_VERSION
 
-    # Which scripts must be (re)written: missing, or AI-written for other chapter text.
-    plans = {"intro": (C.INTRO_TITLE, old.intro), "outro": (C.OUTRO_TITLE, old.outro)}
-    scripts: dict[str, str] = {}
+    scripts = read_scripts(out_path)
     to_write = []
-    for key, (_title, piece) in plans.items():
-        path = C.sidecar(out_path, f".{key}.txt")
-        current = path.read_text(encoding="utf-8").strip() if path.is_file() else ""
-        edited = bool(current) and C.sha1(current) != piece.generated_hash
-        fresh = (old.source_hash == src_hash and old.prompt_version == C.PROMPT_VERSION)
-        if current and (edited or fresh):
-            scripts[key] = current
-        else:
+    for key in C.SCRIPT_KEYS:
+        current = scripts[key]
+        edited = bool(current) and C.sha1(current) != getattr(old, key).generated_hash
+        if key in rewrite or not current or not (edited or fresh):
             to_write.append(key)
 
-    manifest = C.CommentaryManifest(source_hash=src_hash, engine=engine_label, model=model_label,
-                                    intro=old.intro, outro=old.outro, overview=old.overview)
-    if to_write:
+    manifest = C.CommentaryManifest(
+        source_hash=src_hash, engine=engine_label or old.engine,
+        model=model_label or old.model, intro=old.intro, outro=old.outro,
+        overview=old.overview, in_video=old.in_video,
+    )
+    if to_write or refresh_chapters:
         summaries = summarise_chapters(project, chapters, novel_title=novel_title,
                                        complete=complete, progress=progress,
-                                       cancelled=cancelled, engine_label=engine_label)
+                                       cancelled=cancelled, engine_label=engine_label,
+                                       refresh=set(refresh_chapters))
+    if to_write:
         digest = build_digest(summaries, novel_title=novel_title, complete=complete,
                               progress=progress)
         for key in to_write:
@@ -153,39 +194,69 @@ def prepare_part_commentary(
                     "lời giới thiệu")
                 opening = C.fixed_intro_opening(channel, novel_title, part_num, first, last)
                 script = f"{opening}\n\n{body}"
-                manifest.overview = C.description_overview(body)
             else:
                 progress("✍️ Viết lời bình luận của kênh…")
                 script = _ask(complete, C.build_outro_prompt(
                     novel_title=novel_title, channel=channel, digest=digest),
                     C.clean_script, lambda s: C.validate_script(s, C.OUTRO_CHARS),
                     "lời bình luận")
-            C.sidecar(out_path, f".{key}.txt").parent.mkdir(parents=True, exist_ok=True)
-            C.sidecar(out_path, f".{key}.txt").write_text(script + "\n", encoding="utf-8")
+            path = C.sidecar(out_path, f".{key}.txt")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(script + "\n", encoding="utf-8")
             scripts[key] = script
-            setattr(manifest, key, C.Piece(title=plans[key][0], generated_hash=C.sha1(script)))
-    if not manifest.overview:
-        intro = scripts["intro"]
-        body = intro.split("\n\n", 1)[1] if "\n\n" in intro else intro
-        manifest.overview = C.description_overview(body)
+            setattr(manifest, key, C.Piece(title=C.TITLES[key], generated_hash=C.sha1(script)))
+    manifest.overview = C.description_overview(_intro_body(scripts["intro"]))
+    C.write_manifest(out_path, manifest)
+    return scripts
 
-    # Voice them (reusing audio made from the same script, voice and settings).
-    for key, label in (("intro", "lời giới thiệu"), ("outro", "lời bình luận")):
+
+def narrate_piece(out_path: Path, key: str, *, voice: str, audio_settings: dict,
+                  narrate: Narrate, progress: Callable[[str], None] = lambda _m: None
+                  ) -> Path:
+    """Voice the saved `key` script into `<stem>.<key>.wav` (reused when the script,
+    voice and settings are unchanged) and record it in the manifest."""
+    out_path = Path(out_path)
+    label = "lời giới thiệu" if key == "intro" else "lời bình luận"
+    script = read_scripts(out_path)[key]
+    if not script:
+        raise CommentaryError(f"Chưa có {label} để đọc.")
+    manifest = C.read_manifest(out_path) or C.CommentaryManifest()
+    piece: C.Piece = getattr(manifest, key)
+    piece.title = C.TITLES[key]
+    akey = C.audio_key(script, voice, audio_settings)
+    wav = C.sidecar(out_path, f".{key}.wav")
+    if piece.audio_key == akey and wav.is_file() and piece.seconds > 0:
+        return wav
+    progress(f"🎙️ Đọc {label}…")
+    try:
+        seconds = narrate(script, wav)
+    except NovelTransError as exc:
+        raise CommentaryError(f"Không đọc được {label}: {exc}") from exc
+    piece.audio, piece.audio_key, piece.seconds = wav.name, akey, round(float(seconds), 3)
+    C.write_manifest(out_path, manifest)
+    return wav
+
+
+def prepare_part_commentary(
+    project, chapters, out_path: Path, *, novel_title: str, channel: str,
+    part_num: int | None, voice: str, audio_settings: dict,
+    complete: Complete, narrate: Narrate,
+    progress: Callable[[str], None] = lambda _m: None,
+    cancelled: Callable[[], bool] = lambda: False,
+    engine_label: str = "", model_label: str = "",
+):
+    """Make (or reuse) the part's intro and commentary; returns their MergeSegments
+    (intro, outro), whose `speaker` is the channel."""
+    write_part_scripts(
+        project, chapters, out_path, novel_title=novel_title, channel=channel,
+        part_num=part_num, complete=complete, progress=progress, cancelled=cancelled,
+        engine_label=engine_label, model_label=model_label,
+    )
+    for key in C.SCRIPT_KEYS:
         if cancelled():
             raise CommentaryError("Đã dừng theo yêu cầu.")
-        piece: C.Piece = getattr(manifest, key)
-        piece.title = plans[key][0]
-        akey = C.audio_key(scripts[key], voice, audio_settings)
-        wav = C.sidecar(out_path, f".{key}.wav")
-        if piece.audio_key == akey and wav.is_file() and piece.seconds > 0:
-            continue
-        progress(f"🎙️ Đọc {label}…")
-        try:
-            seconds = narrate(scripts[key], wav)
-        except NovelTransError as exc:
-            raise CommentaryError(f"Không đọc được {label}: {exc}") from exc
-        piece.audio, piece.audio_key, piece.seconds = wav.name, akey, round(float(seconds), 3)
-    C.write_manifest(out_path, manifest)
+        narrate_piece(out_path, key, voice=voice, audio_settings=audio_settings,
+                      narrate=narrate, progress=progress)
     return C.commentary_segments(out_path, speaker=channel)
 
 

@@ -2926,6 +2926,142 @@ class MergeWorker(PausableWorker):
             project.close()
 
 
+def commentary_translator(ai_params: dict):
+    """(translator, engine name, model) for writing the intro and commentary (feature
+    140), or a CommentaryError saying what to pick."""
+    from noveltrans.translators import get_translator
+    from noveltrans.tts.commentary_pipeline import CommentaryError
+
+    params = dict(ai_params or {})
+    engine_name = params.pop("engine_name", "")
+    hint = ("— chọn engine AI (CLI Agent, Claude hoặc LM Studio) ở đầu tab Video, "
+            "hoặc bỏ chọn “Giới thiệu & bình luận”.")
+    if not engine_name:
+        raise CommentaryError(f"Chưa chọn engine AI để viết lời giới thiệu và bình luận {hint}")
+    translator = get_translator(engine_name, **params)
+    if not translator.supports_completion:
+        raise CommentaryError(f"Engine AI này không viết được lời bình {hint}")
+    return translator, engine_name, params.get("model", "")
+
+
+class LazyNarrator:
+    """Reads the intro and commentary aloud, loading the voice model only when some
+    audio actually has to be made (a re-render that reuses everything never loads it)."""
+
+    _KEYS = ("temperature", "precision", "style", "clean", "clean_extra_remove",
+             "gap_seconds", "volume", "speed")
+
+    def __init__(self, voice: str, settings: dict, cancelled, notify):
+        self.voice = voice
+        self.settings = dict(settings or {})
+        self.cancelled = cancelled
+        self.notify = notify
+        self._engine = None
+        self._narrate = None
+
+    @property
+    def audio_settings(self) -> dict:
+        """What the audio depends on — a change re-voices the scripts."""
+        return {k: self.settings.get(k) for k in self._KEYS}
+
+    def narrate(self, script: str, wav: Path) -> float:
+        if self._narrate is None:
+            from noveltrans.tts import get_tts_engine
+            from noveltrans.tts.commentary_pipeline import make_narrator
+
+            s = self.settings
+            self.notify("🎙️ Đang tải giọng đọc…")
+            engine = get_tts_engine(
+                "vieneu", voice=self.voice,
+                temperature=(s.get("temperature") or None),  # 0.0 = the model default
+                precision=s.get("precision", "int8"), style=s.get("style", ""),
+                device=s.get("device", "cpu"),
+            )
+            engine.load()
+            notice = getattr(engine, "voice_notice", "")
+            if notice:
+                self.notify(notice)
+            self._engine = engine
+            self._narrate = make_narrator(engine, s, self.cancelled)
+        return self._narrate(script, wav)
+
+    def release(self) -> None:
+        self._engine = self._narrate = None
+
+
+class CommentaryPreviewWorker(QThread):
+    """The "Lời giới thiệu & bình luận" window's background job (feature 140): write the
+    scripts (`job="scripts"`) or read one aloud (`job="narrate"`), without rendering."""
+
+    progress = Signal(str)
+    scripts_ready = Signal(dict)  # {"intro": …, "outro": …}
+    audio_ready = Signal(str, str)  # key, wav path
+    failed = Signal(str)
+
+    def __init__(self, project_path: Path, chapter_indices: list[int], out_path: Path, *,
+                 job: str, novel_title: str, channel: str, part_num: int | None,
+                 ai_params: dict | None = None, voice: str = "",
+                 tts_settings: dict | None = None, rewrite: tuple[str, ...] = (),
+                 refresh_chapters: tuple[int, ...] = (), key: str = "", parent=None):
+        super().__init__(parent)
+        self.project_path = Path(project_path)
+        self.chapter_indices = list(chapter_indices)
+        self.out_path = Path(out_path)
+        self.job = job
+        self.novel_title = novel_title
+        self.channel = channel
+        self.part_num = part_num
+        self.ai_params = dict(ai_params or {})
+        self.voice = voice
+        self.tts_settings = dict(tts_settings or {})
+        self.rewrite = tuple(rewrite)
+        self.refresh_chapters = tuple(refresh_chapters)
+        self.key = key
+        self._cancelled = False
+
+    def cancel(self) -> None:
+        self._cancelled = True
+
+    def run(self) -> None:
+        from noveltrans.tts.commentary_pipeline import narrate_piece, write_part_scripts
+
+        try:
+            if self.job == "narrate":
+                narrator = LazyNarrator(self.voice, self.tts_settings,
+                                        lambda: self._cancelled, self.progress.emit)
+                try:
+                    wav = narrate_piece(
+                        self.out_path, self.key, voice=self.voice,
+                        audio_settings=narrator.audio_settings,
+                        narrate=narrator.narrate, progress=self.progress.emit)
+                finally:
+                    narrator.release()
+                self.audio_ready.emit(self.key, str(wav))
+                return
+            translator, engine_name, model = commentary_translator(self.ai_params)
+            project = NovelProject.open(self.project_path)
+            try:
+                chapters = [c for c in (project.chapter(i) for i in self.chapter_indices) if c]
+                if not chapters:
+                    self.failed.emit("Phần này không còn chương nào.")
+                    return
+                scripts = write_part_scripts(
+                    project, chapters, self.out_path, novel_title=self.novel_title,
+                    channel=self.channel, part_num=self.part_num,
+                    complete=translator.complete, progress=self.progress.emit,
+                    cancelled=lambda: self._cancelled, engine_label=engine_name,
+                    model_label=model, rewrite=self.rewrite,
+                    refresh_chapters=self.refresh_chapters,
+                )
+            finally:
+                project.close()
+            self.scripts_ready.emit(scripts)
+        except NovelTransError as exc:
+            self.failed.emit(str(exc))
+        except Exception as exc:  # noqa: BLE001 — keep unexpected errors on-screen
+            self.failed.emit(f"Lỗi không mong đợi: {exc!r}")
+
+
 class VideoWorker(PausableWorker):
     """Render per-chapter audio into MP4 video(s) (all / range / batch), off-thread.
 
@@ -3314,48 +3450,15 @@ class VideoWorker(PausableWorker):
         scripts, voiced in the part's voice. Raises NovelTransError (a clear message) when
         the AI engine or the voice cannot do it — a part without commentary is exactly
         what YouTube flags, so it is not silently rendered without."""
-        from noveltrans.translators import get_translator
-        from noveltrans.tts import get_tts_engine
-        from noveltrans.tts.commentary_pipeline import (
-            CommentaryError,
-            make_narrator,
-            prepare_part_commentary,
+        from noveltrans.tts.commentary_pipeline import CommentaryError, prepare_part_commentary
+
+        translator, engine_name, model = commentary_translator(self.ai_params)
+        narrator = LazyNarrator(
+            self.voice, self.tts_settings, lambda: self._cancelled,
+            lambda m: self.progress.emit(0, total, m),
         )
-
-        params = dict(self.ai_params)
-        engine_name = params.pop("engine_name", "")
-        hint = ("— chọn engine AI (CLI Agent, Claude hoặc LM Studio) ở đầu tab Video, "
-                "hoặc bỏ chọn “Thêm giới thiệu & bình luận”.")
-        if not engine_name:
-            raise CommentaryError(f"Chưa chọn engine AI để viết lời giới thiệu và bình luận {hint}")
-        translator = get_translator(engine_name, **params)
-        if not translator.supports_completion:
-            raise CommentaryError(f"Engine AI này không viết được lời bình {hint}")
-
-        s = self.tts_settings
-        tts = None
-        narrate_fn = None
-
-        def narrate(script: str, wav: Path) -> float:
-            nonlocal tts, narrate_fn
-            if tts is None:  # loaded only when some audio actually has to be made
-                self.progress.emit(0, total, "🎙️ Đang tải giọng đọc…")
-                tts = get_tts_engine(
-                    "vieneu", voice=self.voice,
-                    temperature=(s.get("temperature") or None),  # 0.0 = the model default
-                    precision=s.get("precision", "int8"), style=s.get("style", ""),
-                    device=s.get("device", "cpu"),
-                )
-                tts.load()
-                notice = getattr(tts, "voice_notice", "")
-                if notice:
-                    self.progress.emit(0, total, notice)
-                narrate_fn = make_narrator(tts, s, lambda: self._cancelled)
-            return narrate_fn(script, wav)
-
-        audio_settings = {k: s.get(k) for k in (
-            "temperature", "precision", "style", "clean", "clean_extra_remove",
-            "gap_seconds", "volume", "speed")}
+        audio_settings = narrator.audio_settings
+        narrate = narrator.narrate
         channel = self.credit or "Fox Novel"
         out: dict = {}
         try:
@@ -3374,18 +3477,18 @@ class VideoWorker(PausableWorker):
                         progress=lambda m, i=i, label=label: self.progress.emit(
                             i, total, f"{label} — {m}"),
                         cancelled=lambda: self._cancelled,
-                        engine_label=engine_name, model_label=params.get("model", ""),
+                        engine_label=engine_name, model_label=model,
                     )
                 except CommentaryError as exc:
                     if self._cancelled:
                         break
                     raise CommentaryError(
                         f"Không tạo được phần giới thiệu/bình luận cho {label}: {exc} "
-                        "— kiểm tra engine AI, hoặc bỏ chọn “Thêm giới thiệu & bình luận” "
+                        "— kiểm tra engine AI, hoặc bỏ chọn “Giới thiệu & bình luận” "
                         "để render không có."
                     ) from exc
         finally:
-            tts = narrate_fn = None  # free the voice model (~330 MB) before the encodes
+            narrator.release()  # free the voice model (~330 MB) before the encodes
         return out
 
     def _write_metadata(

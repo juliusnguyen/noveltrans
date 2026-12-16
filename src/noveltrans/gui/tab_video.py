@@ -2627,7 +2627,7 @@ class VideoTab(QWidget):
         layout.addWidget(QLabel("Tags:"))
         layout.addWidget(tags_edit)
         layout.addWidget(tags_copy)
-        self._add_commentary_editors(layout, window, whole_novel)
+        self._add_commentary_editors(layout, window, part_num, whole_novel)
 
         open_thumb = QPushButton("Mở ảnh bìa")
         open_thumb.setEnabled(self._part_sidecar(window, whole_novel, ".jpg").is_file())
@@ -2659,43 +2659,51 @@ class VideoTab(QWidget):
 
         dialog.exec()
 
-    def _add_commentary_editors(self, layout, window, whole_novel) -> None:
-        """Editable intro / channel commentary scripts (feature 140), when the part has
-        them. A saved edit is kept: the next render voices it instead of asking the AI."""
-        scripts = [
-            (ext, label, self._part_sidecar(window, whole_novel, ext))
-            for ext, label in ((".intro.txt", "Lời giới thiệu (đầu video):"),
-                               (".outro.txt", "Bình luận của kênh (cuối video):"))
-        ]
-        if not any(path.is_file() for _ext, _label, path in scripts):
+    def _add_commentary_editors(self, layout, window, part_num, whole_novel) -> None:
+        """The detail dialog's entry to the intro / channel commentary preview (140)."""
+        if self._is_source_edition():
             return
-        edits = []
-        for _ext, label, path in scripts:
-            edit = QPlainTextEdit(
-                path.read_text(encoding="utf-8") if path.is_file() else "")
-            edit.setMaximumHeight(110)
-            layout.addWidget(QLabel(label))
-            layout.addWidget(edit)
-            edits.append((edit, path))
-        note = QLabel("")
-        save = QPushButton("Lưu lời bình")
-        save.setToolTip(
-            "Ghi lại hai đoạn trên. Bản đã sửa tay được giữ nguyên — lần “Tạo lại” video "
-            "tới sẽ đọc lại đúng nội dung này thay vì nhờ AI viết mới."
-        )
-
-        def _save() -> None:
-            for edit, path in edits:
-                text = edit.toPlainText().strip()
-                if text:
-                    path.write_text(text + "\n", encoding="utf-8")
-            note.setText("✅ Đã lưu — bấm “Tạo lại” phần này để áp dụng vào video.")
-
-        save.clicked.connect(_save)
+        scripts = [self._part_sidecar(window, whole_novel, f".{k}.txt") for k in ("intro", "outro")]
+        has = any(p.is_file() for p in scripts)
+        button = QPushButton("📝 Lời giới thiệu & bình luận…")
+        button.setToolTip(
+            "Xem tóm tắt từng chương, đọc / sửa / viết lại lời giới thiệu và bình luận "
+            "của kênh, nghe thử bằng giọng của truyện — trước khi render.")
+        button.clicked.connect(
+            lambda: self._open_commentary_dialog(window, part_num, whole_novel))
+        note = QLabel("Đã có kịch bản." if has else "Chưa có — tạo khi bấm “Tạo video”, "
+                      "hoặc mở để xem trước.")
         row = QHBoxLayout()
-        row.addWidget(save)
+        row.addWidget(button)
         row.addWidget(note, 1)
         layout.addLayout(row)
+
+    def _commentary_chapters(self, window) -> list:
+        """The chapters the render's intro and commentary cover — exactly VideoWorker's
+        (those whose audio exists), so a preview's scripts are not seen as stale."""
+        return [c for c in window.chapters if (self.project.path / c.audio_path).is_file()]
+
+    def _open_commentary_dialog(self, window, part_num, whole_novel) -> None:
+        from noveltrans.gui.commentary_dialog import CommentaryDialog
+
+        if self.project is None:
+            return
+        chapters = self._commentary_chapters(window)
+        if not chapters:
+            QMessageBox.information(self, "Chưa có audio",
+                                    "Các chương của phần này chưa có audio giọng đọc.")
+            return
+        voice = self.voice_combo.currentData() or self.voice_combo.currentText().strip()
+        dialog = CommentaryDialog(
+            self.project, chapters, self._part_output_path(window, whole_novel=whole_novel),
+            title=f"Phần {part_num}" if part_num and not whole_novel else "Toàn bộ",
+            novel_title=self.project.meta.display_name(),
+            channel=self.credit_edit.text().strip() or "Fox Novel",
+            part_num=None if whole_novel else part_num,
+            ai_params=self._ai_engine_params(), voice=voice,
+            tts_settings=self._commentary_tts_settings(), parent=self,
+        )
+        dialog.exec()
 
     def _open_part_dir(self, window, whole_novel) -> None:
         """Open the folder holding just this part's video + sidecars (created if missing)."""

@@ -200,3 +200,79 @@ def test_tab_confirm_note_follows_the_checkbox(qapp, tmp_path):
     tab.commentary_check.setChecked(False)
     assert tab._commentary_note() == ""
     tab.shutdown()
+
+
+# ------------------------------------------------------------------ the preview window
+
+
+class _WritingTranslator:
+    supports_completion = True
+
+    def complete(self, prompt: str) -> str:
+        if prompt.startswith("Tóm tắt chương"):
+            return "Lâm Phong lên núi bái sư và vượt qua thử thách đầu tiên của tông môn."
+        if "lời giới thiệu" in prompt:
+            return "Ở phần này, Lâm Phong rời làng để vào tông môn tu luyện. " * 6
+        return "Phần này cho thấy Lâm Phong trưởng thành qua từng thử thách, các bạn ạ. " * 30
+
+
+def test_preview_worker_writes_scripts(qapp, tmp_path, project_path, monkeypatch):
+    from noveltrans.gui.workers import CommentaryPreviewWorker
+
+    monkeypatch.setattr("noveltrans.translators.get_translator",
+                        lambda *a, **k: _WritingTranslator())
+    out = tmp_path / "part" / "part.mp4"
+    worker = CommentaryPreviewWorker(
+        project_path, [0, 1], out, job="scripts", novel_title="K", channel="Fox Novel",
+        part_num=3, ai_params={"engine_name": "claude"})
+    got, failures = [], []
+    worker.scripts_ready.connect(got.append)
+    worker.failed.connect(failures.append)
+    worker.run()
+    assert failures == []
+    assert got[0]["intro"].startswith("Chào mừng các bạn đến với kênh Fox Novel. Đây là phần 3")
+    assert (out.parent / "part.outro.txt").is_file()
+
+
+def test_preview_worker_reports_missing_engine(qapp, tmp_path, project_path):
+    from noveltrans.gui.workers import CommentaryPreviewWorker
+
+    worker = CommentaryPreviewWorker(
+        project_path, [0, 1], tmp_path / "p.mp4", job="scripts", novel_title="K",
+        channel="F", part_num=1, ai_params={})
+    failures = []
+    worker.failed.connect(failures.append)
+    worker.run()
+    assert "engine AI" in failures[0]
+
+
+def test_dialog_loads_edits_and_saves(qapp, tmp_path, project_path):
+    from noveltrans.gui.commentary_dialog import CommentaryDialog
+    from noveltrans.tts.commentary_pipeline import read_scripts
+
+    project = NovelProject.open(project_path)
+    out = tmp_path / "part" / "part.mp4"
+    dialog = CommentaryDialog(
+        project, project.chapters(), out, title="Phần 1", novel_title="K",
+        channel="F", part_num=1, ai_params={}, voice=VOICE, tts_settings={"speed": 1.0})
+    assert dialog.summary_table.rowCount() == 2
+    assert "chưa tóm tắt" in dialog.summary_table.item(0, 1).text()
+    assert not dialog.save_button.isEnabled()
+    assert not dialog.listen_buttons["intro"].isEnabled()
+    dialog.editors["outro"].setPlainText("Lời bình của tôi.")
+    assert dialog.save_button.isEnabled() and "chưa lưu" in dialog.notes["outro"].text()
+    dialog._save()
+    assert read_scripts(out)["outro"] == "Lời bình của tôi."
+    assert not dialog.save_button.isEnabled()
+    dialog._on_scripts_ready({"intro": "Giới thiệu.", "outro": "Bình luận."})
+    assert dialog.editors["intro"].toPlainText() == "Giới thiệu."
+    assert not dialog._dirty("intro")
+    project.close()
+
+
+def test_length_note_flags_off_target():
+    from noveltrans.gui.commentary_dialog import length_note
+
+    assert "⚠️" not in length_note("a" * 2250, (120, 180))  # 150 s
+    assert "⚠️" in length_note("a" * 300, (120, 180))
+    assert "mục tiêu 30–60 giây" in length_note("a" * 600, (30, 60))
