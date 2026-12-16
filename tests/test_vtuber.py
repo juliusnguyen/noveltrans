@@ -563,3 +563,15 @@ def test_renaming_keeps_the_reading_tag():
 def test_vtuber_is_the_default_layout():
     from noveltrans.tts.video import DEFAULT_VIDEO_LAYOUT, LAYOUT_VTUBER
     assert DEFAULT_VIDEO_LAYOUT == LAYOUT_VTUBER
+
+
+@pytest.mark.parametrize("family", ["Roboto", "Noto Sans", "Montserrat"])
+def test_ass_font_measures_at_the_libass_em(family):
+    """libass scales a font by its OS/2 win line height; Roboto's differs from its hhea
+    height far less than Noto Sans', which left the title backing too short in Roboto."""
+    from noveltrans.tts.video import font_file_for
+    from noveltrans.tts.vtuber import _win_height, ass_font
+    path = Path(str(resources.files("noveltrans.tts") / "assets" / font_file_for(family)))
+    win = _win_height(path)
+    assert 1.0 < win < 1.7
+    assert ass_font(path, 60).size == round(60 / win)

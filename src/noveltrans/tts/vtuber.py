@@ -23,6 +23,7 @@ interval between two arrivals is one event per visible message, moved by `\\move
 
 from __future__ import annotations
 
+import functools
 import math
 import random
 import zlib
@@ -57,8 +58,6 @@ _SCROLL_MS = 220  # how long the push-up takes
 _MAX_MSG_LINES = 10  # a very long cue is cut (with an ellipsis) at this many lines
 # libass renders the bold name from the regular TTF, a little wider than Pillow measures.
 _BOLD_SLACK = 1.08
-# libass draws the titles ~12% narrower than Pillow measures them (measured at 1080p)
-_TITLE_NARROW = 0.88
 # Before the novel's name, on screen and in the YouTube title, as streamers tag a stream.
 READING_TAG = "【READING】"
 
@@ -233,15 +232,38 @@ class ChatMessage:
     name: str = ""  # the sender; "" means CHAT_NAME
 
 
+def _win_height(font_file: Path) -> float | None:
+    """(usWinAscent + usWinDescent) / unitsPerEm of a TrueType/OpenType file, read from its
+    OS/2 and head tables; None when they cannot be read."""
+    import struct
+
+    try:
+        data = Path(font_file).read_bytes()
+        tables = {}
+        for i in range(struct.unpack_from(">H", data, 4)[0]):
+            tag, _sum, offset, _len = struct.unpack_from(">4sIII", data, 12 + 16 * i)
+            tables[tag] = offset
+        upm = struct.unpack_from(">H", data, tables[b"head"] + 18)[0]
+        asc, desc = struct.unpack_from(">HH", data, tables[b"OS/2"] + 74)
+        return (asc + desc) / upm if upm and asc + desc else None
+    except (OSError, KeyError, struct.error):
+        return None
+
+
+@functools.lru_cache(maxsize=64)
 def ass_font(font_file: Path, size: int):
     """A Pillow font that measures text as libass draws it at ASS font size `size`.
 
-    libass treats the size as the line's height (ascent + descent), Pillow as the em, so
-    the same number draws ~25-40% smaller in libass depending on the font. Measuring at
-    the size libass really uses makes the chat wrap at the panel's edge."""
-    probe = ImageFont.truetype(str(font_file), 100)
-    asc, desc = probe.getmetrics()
-    return ImageFont.truetype(str(font_file), max(6, round(size * 100 / (asc + desc))))
+    libass scales a font so that its Windows line height (OS/2 usWinAscent +
+    usWinDescent) equals the size, so the em is `size / win_height`: 25-40% smaller than
+    Pillow at the same number, depending on the font. Measuring at that em makes the chat
+    wrap at the panel's edge and the title backing fit its text, whatever the font."""
+    win = _win_height(font_file)
+    if win is None:  # Pillow's (hhea) line height: close for most fonts
+        probe = ImageFont.truetype(str(font_file), 100)
+        asc, desc = probe.getmetrics()
+        win = (asc + desc) / 100
+    return ImageFont.truetype(str(font_file), max(6, round(size / win)))
 
 
 def _ass_time(t: float) -> str:
@@ -452,8 +474,7 @@ def build_vtuber_ass(
     # the novel's name beside the LIVE badge, wrapped onto a second line when it is long;
     # the chapter title moves down below it
     tag, tag_w = _reading_tag(novel_font, lay.novel_font_px)
-    novel = wrap_title(novel_font, _clean(novel_title), lay.title_w * 0.92 / _TITLE_NARROW,
-                       indent=tag_w)
+    novel = wrap_title(novel_font, _clean(novel_title), lay.title_w * 0.92, indent=tag_w)
     pad = round(height * 0.006)
     line_h = lay.novel_font_px
     if novel:
@@ -462,7 +483,7 @@ def build_vtuber_ass(
         x0 = lay.title_x
         rects = []
         for i, line in enumerate(novel):
-            w = (novel_font.getlength(line) + (tag_w if i == 0 else 0)) * _TITLE_NARROW
+            w = novel_font.getlength(line) + (tag_w if i == 0 else 0)
             y0 = lay.novel_y - pad + i * line_h
             rects.append((x0, y0, round(x0 + w + 2 * pad), y0 + line_h + 2 * pad))
         path = " ".join(f"m {a} {b} l {c} {b} {c} {d} {a} {d}" for a, b, c, d in rects)
