@@ -4,8 +4,10 @@ The alternative to the music-player layout (`player_skin.py`). Layers, back to f
 
   * the backdrop — the chosen photo filling the frame, blurred and dimmed like a room
     behind a streamer, a "LIVE" badge top-left, the chat panel on the right (dark, rounded,
-    with its header), and the donation QR card bottom-left when set up. Baked once
-    (`build_vtuber_skin`), static;
+    with its header), and the donation QR card bottom-right, under the chat, when set
+    up. Baked once (`build_vtuber_skin`), static;
+  * the logo disc beside the QR card (the player's vinyl, spinning unless the quality
+    preset turns that off);
   * the avatar (`tts/avatar.py`), centred in the space left of the chat, standing on the
     bottom edge. Rendered frame by frame in Python from the narration's loudness — mouth,
     head bob, nods and glances at sentence ends — and piped to ffmpeg as raw RGBA;
@@ -85,7 +87,10 @@ class VtuberLayout:
     novel_font_px: int
     chapter_font_px: int
     title_w: int
-    # QR card, bottom-left
+    # bottom-right, under the chat, as in the player: the logo disc and the QR card
+    vinyl_x: int
+    vinyl_y: int
+    vinyl_size: int
     has_qr: bool
     qr_x: int
     qr_y: int
@@ -98,7 +103,15 @@ class VtuberLayout:
         chat_w = round(width * 0.30)
         chat_x = width - m - chat_w
         chat_y = m
-        chat_h = height - 2 * m
+        # Under the chat, one row as in the player: the logo disc and (when set up) the
+        # QR card, the same height, centred under the panel.
+        row_h = round(height * 0.2)
+        qr_h = row_h if has_qr else 0
+        qr_w = round(qr_h * 251 / 300) if has_qr else 0  # the player card's proportions
+        row_gap = round(width * 0.025) if has_qr else 0
+        row_x = chat_x + (chat_w - (row_h + row_gap + qr_w)) // 2
+        row_y = height - m - row_h
+        chat_h = row_y - round(height * 0.02) - chat_y
         header_h = round(height * 0.068)
         pad = round(height * 0.022)
         avatar = round(height * 0.9)
@@ -107,8 +120,6 @@ class VtuberLayout:
         badge_w = round(badge_h * 2.1)
         novel_px = round(height * 0.042)  # ASS sizes: line heights, the em is ~3/4 of it
         chapter_px = round(height * 0.036)
-        qr_h = round(height * 0.2) if has_qr else 0
-        qr_w = round(qr_h * 251 / 300) if has_qr else 0  # the player card's proportions
         return cls(
             width=width, height=height, margin=m,
             chat_x=chat_x, chat_y=chat_y, chat_w=chat_w, chat_h=chat_h,
@@ -125,8 +136,9 @@ class VtuberLayout:
             chapter_y=m + badge_h + round(height * 0.012),
             novel_font_px=novel_px, chapter_font_px=chapter_px,
             title_w=chat_x - 2 * m - badge_w,
+            vinyl_x=row_x, vinyl_y=row_y, vinyl_size=row_h,
             has_qr=has_qr,
-            qr_x=m if has_qr else 0, qr_y=height - m - qr_h if has_qr else 0,
+            qr_x=row_x + row_h + row_gap if has_qr else 0, qr_y=row_y if has_qr else 0,
             qr_w=qr_w, qr_h=qr_h,
         )
 
@@ -376,12 +388,22 @@ def build_vtuber_ass(
 
 
 def vtuber_filtergraph(width: int, height: int, subs_path: Path, font_dir: Path,
-                       has_qr: bool = False) -> str:
-    """Inputs: 0 = the skin (looped), 2 = the avatar (RGBA). Overlay, then burn the ASS."""
+                       has_qr: bool = False, spin_vinyl: bool = True,
+                       spin_seconds: float = 8.0) -> str:
+    """Inputs: 0 = the skin (looped), 2 = the avatar (RGBA), 3 = the logo disc (looped).
+
+    The disc is overlaid (rotated in place when `spin_vinyl`, as in the player), then the
+    avatar, then the ASS is burned."""
     lay = VtuberLayout.of(width, height, has_qr=has_qr)
     subs = str(subs_path).replace("\\", "/").replace(":", r"\:")
     fonts = str(font_dir).replace("\\", "/").replace(":", r"\:")
+    if spin_vinyl:
+        disc = (f"[3:v]format=rgba,rotate=a='2*PI*t/{spin_seconds}':fillcolor=none:"
+                f"ow=iw:oh=ih[vin];[0:v][vin]overlay={lay.vinyl_x}:{lay.vinyl_y}[s0];")
+    else:
+        disc = f"[0:v][3:v]overlay={lay.vinyl_x}:{lay.vinyl_y}[s0];"
     return (
-        f"[0:v][2:v]overlay={lay.avatar_x}:{lay.avatar_y}:eof_action=repeat[s1];"
+        f"{disc}"
+        f"[s0][2:v]overlay={lay.avatar_x}:{lay.avatar_y}:eof_action=repeat[s1];"
         f"[s1]subtitles='{subs}':fontsdir='{fonts}'[v]"
     )

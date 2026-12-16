@@ -1267,7 +1267,7 @@ def _render_vtuber(
     segments: list[MergeSegment], image_path: Path, out_path: Path, font_dir: Path,
     novel_title: str, *, total: float, width: int, height: int, fps: int, font_name: str,
     encoder: str, photo_focus, photo_zoom: float, qr_overlay: QrOverlay | None,
-    cancelled: Callable[[], bool] | None, deadline: float,
+    cancelled: Callable[[], bool] | None, deadline: float, spin_vinyl: bool = True,
 ) -> None:
     """Encode the VTuber layout (see `tts/vtuber.py`) into `out_path`.
 
@@ -1284,11 +1284,13 @@ def _render_vtuber(
     subs_file = tmp_dir / "chat.ass"
     audio_file = tmp_dir / "audio.m4a"
     skin_file = tmp_dir / "skin.png"
+    vinyl_file = tmp_dir / "vinyl.png"
     err_file = tmp_dir / "err.txt"
     qr_file = tmp_dir / "qr_card.png"
     try:
         has_qr = qr_overlay is not None
         lay = VtuberLayout.of(width, height, has_qr=has_qr)
+        build_vinyl(font_dir / VINYL_LABEL, vinyl_file, size=lay.vinyl_size)
         cues = part_cues(segments)[0]
         subs_file.write_text(
             build_vtuber_ass(chat_messages(segments, cues), _chapter_spans(segments),
@@ -1321,8 +1323,10 @@ def _render_vtuber(
             skin_in, avatar_in = _vtuber_inputs(skin_file, fps, lay.avatar_size, fps / stride)
             return [
                 "ffmpeg", "-y", *skin_in, "-i", str(audio_file), *avatar_in,
+                "-loop", "1", "-framerate", str(fps), "-i", str(vinyl_file),
                 "-filter_complex",
-                vtuber_filtergraph(width, height, subs_file, font_dir, has_qr=has_qr),
+                vtuber_filtergraph(width, height, subs_file, font_dir, has_qr=has_qr,
+                                   spin_vinyl=spin_vinyl, spin_seconds=_VINYL_SPIN_SECONDS),
                 "-map", "[v]", "-map", "1:a",
                 *video_encoder_args(enc), "-r", str(fps),
                 "-c:a", "copy", "-shortest", str(out_path),
@@ -1338,7 +1342,7 @@ def _render_vtuber(
             _run_ffmpeg(_encode_cmd(DEFAULT_VIDEO_ENCODER), err_file, cancelled, deadline,
                         "tạo video VTuber (đã thử lại bằng CPU sau khi GPU lỗi)", feed=feed)
     finally:
-        for f in (subs_file, audio_file, skin_file, qr_file, err_file):
+        for f in (subs_file, audio_file, skin_file, vinyl_file, qr_file, err_file):
             f.unlink(missing_ok=True)
         tmp_dir.rmdir()
 
@@ -1369,8 +1373,9 @@ def render_video(
     """Render `segments` into an MP4 at `out_path`; also write the YouTube description.
 
     `layout=LAYOUT_VTUBER` renders the VTuber layout instead (`_render_vtuber`): the avatar
-    narrating beside a chat box of the narration. `spin_vinyl`, `bg_color`,
-    `burn_subtitles`, `show_bars` and `title_scale` belong to the player and are ignored.
+    narrating beside a chat box of the narration, the logo disc and QR card under the chat
+    (`spin_vinyl` still turns the disc). `bg_color`, `burn_subtitles`, `show_bars` and
+    `title_scale` belong to the player and are ignored.
 
     `qr_overlay`, when given, adds the donation QR card beside the logo disc (see
     `QrOverlay`); `None` keeps the layout without it.
@@ -1418,7 +1423,7 @@ def render_video(
         _render_vtuber(segments, image_path, out_path, font_dir, novel_title, total=total,
                        width=width, height=height, fps=fps, font_name=font_name,
                        encoder=encoder, photo_focus=photo_focus, photo_zoom=photo_zoom,
-                       qr_overlay=qr_overlay, cancelled=cancelled,
+                       qr_overlay=qr_overlay, spin_vinyl=spin_vinyl, cancelled=cancelled,
                        deadline=time.monotonic() + max(3600, int(total) * 8))
         _write_sidecars(segments, out_path, novel_title)
         return out_path
@@ -1544,7 +1549,8 @@ def render_preview_frame(
         return _render_vtuber_preview(
             image_path, out_png, font_dir, novel_title, sample_chapter_title, width=width,
             height=height, font_name=font_name, photo_focus=photo_focus,
-            photo_zoom=photo_zoom, qr_overlay=qr_overlay, cancelled=cancelled)
+            photo_zoom=photo_zoom, qr_overlay=qr_overlay, spin_vinyl=spin_vinyl,
+            cancelled=cancelled)
     tmp_dir = Path(tempfile.mkdtemp(prefix="noveltrans-preview-"))
     subs_file = tmp_dir / "subs.ass"
     skin_file = tmp_dir / "skin.png"
@@ -1605,6 +1611,7 @@ def _render_vtuber_preview(
     image_path: Path, out_png: Path, font_dir: Path, novel_title: str,
     sample_chapter_title: str, *, width: int, height: int, font_name: str, photo_focus,
     photo_zoom: float, qr_overlay: QrOverlay | None, cancelled: Callable[[], bool] | None,
+    spin_vinyl: bool = True,
 ) -> Path:
     """One still of the VTuber layout: the skin, the avatar mid-sentence, a sample chat."""
     from noveltrans.tts.avatar import AvatarRenderer, Motion
@@ -1616,11 +1623,13 @@ def _render_vtuber_preview(
     subs_file = tmp_dir / "chat.ass"
     skin_file = tmp_dir / "skin.png"
     avatar_file = tmp_dir / "avatar.png"
+    vinyl_file = tmp_dir / "vinyl.png"
     qr_file = tmp_dir / "qr_card.png"
     err_file = tmp_dir / "err.txt"
     try:
         has_qr = qr_overlay is not None
         lay = VtuberLayout.of(width, height, has_qr=has_qr)
+        build_vinyl(font_dir / VINYL_LABEL, vinyl_file, size=lay.vinyl_size)
         messages = [ChatMessage(0.0, sample_chapter_title, system=True)] + [
             ChatMessage(0.1 + 0.15 * i, line) for i, line in enumerate(_VTUBER_PREVIEW_LINES)]
         subs_file.write_text(
@@ -1645,14 +1654,16 @@ def _render_vtuber_preview(
             ["ffmpeg", "-y", "-loop", "1", "-framerate", str(_PREVIEW_FPS), "-i", str(skin_file),
              "-f", "lavfi", "-t", "2", "-i", "anullsrc",
              "-loop", "1", "-framerate", str(_PREVIEW_FPS), "-i", str(avatar_file),
+             "-loop", "1", "-framerate", str(_PREVIEW_FPS), "-i", str(vinyl_file),
              "-filter_complex",
-             vtuber_filtergraph(width, height, subs_file, font_dir, has_qr=has_qr),
+             vtuber_filtergraph(width, height, subs_file, font_dir, has_qr=has_qr,
+                                spin_vinyl=spin_vinyl, spin_seconds=_VINYL_SPIN_SECONDS),
              "-map", "[v]", "-ss", str(_PREVIEW_GRAB_T), "-frames:v", "1", "-update", "1",
              str(out_png)],
             err_file, cancelled, time.monotonic() + 120, "tạo ảnh xem trước",
         )
         return out_png
     finally:
-        for f in (subs_file, skin_file, avatar_file, qr_file, err_file):
+        for f in (subs_file, skin_file, avatar_file, vinyl_file, qr_file, err_file):
             f.unlink(missing_ok=True)
         tmp_dir.rmdir()

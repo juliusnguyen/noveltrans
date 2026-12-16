@@ -47,10 +47,20 @@ def test_layout_keeps_the_parts_apart_and_inside_the_frame(size, has_qr):
     assert lay.chat_y + lay.header_h < lay.msg_top < lay.msg_bottom < lay.chat_y + lay.chat_h
     # titles stop before the chat
     assert lay.title_x + lay.title_w <= lay.chat_x
+    # the logo disc (and the QR card beside it) sit under the chat, inside its width
+    chat_bottom = lay.chat_y + lay.chat_h
+    assert chat_bottom < lay.vinyl_y and lay.vinyl_y + lay.vinyl_size < h
+    assert lay.chat_x <= lay.vinyl_x
+    right = lay.vinyl_x + lay.vinyl_size
     if has_qr:
-        assert lay.qr_w > 0 and lay.qr_y + lay.qr_h < h and lay.qr_x + lay.qr_w < lay.chat_x
+        assert lay.qr_y == lay.vinyl_y and lay.qr_h == lay.vinyl_size  # one level row
+        assert lay.qr_x >= right
+        right = lay.qr_x + lay.qr_w
     else:
         assert lay.qr_w == lay.qr_h == 0
+    assert right <= lay.chat_x + lay.chat_w
+    # centred under the panel
+    assert abs((lay.vinyl_x - lay.chat_x) - (lay.chat_x + lay.chat_w - right)) <= 1
 
 
 # -- chat text -----------------------------------------------------------------
@@ -316,6 +326,9 @@ def test_vtuber_preview_frame(tmp_path):
     cy = lay.avatar_y + int(lay.avatar_size * 0.4)
     r, g, b = img.getpixel((cx, cy))
     assert r > b
+    # the logo disc under the chat: its dark rim, not the blue backdrop
+    r, g, b = img.getpixel((lay.vinyl_x + lay.vinyl_size // 2, lay.vinyl_y + lay.vinyl_size // 8))
+    assert max(r, g, b) < 90 and b - r < 20
 
 
 @needs_ffmpeg
