@@ -324,3 +324,15 @@ def test_clone_worker_runs_as_a_thread(qapp, tmp_path):
         worker.start()
         assert worker.wait(20000)
     assert len(done) == 1
+
+
+def test_the_chapter_table_shows_a_clones_name_not_its_id():
+    from noveltrans.gui.widgets import voice_display_name
+
+    voice = _save("Anh Minh")
+    assert voice_display_name(voice.id) == "🎙 Anh Minh"
+    custom_voices.rename_custom_voice(voice.id, "Anh Minh 2")
+    assert voice_display_name(voice.id) == "🎙 Anh Minh 2"  # the cache notices the rename
+    custom_voices.delete_custom_voice(voice.id)
+    assert voice_display_name(voice.id) == "🎙 (giọng đã xoá)"
+    assert voice_display_name("Ngọc Huyền") == "Ngọc Huyền" and voice_display_name("") == ""

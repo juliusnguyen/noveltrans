@@ -33,6 +33,7 @@ from noveltrans.gui.keep_awake import track_worker
 from noveltrans.gui.widgets import (
     AudioSourceTableModel,
     audio_source_label,
+    voice_display_name,
     PauseButton,
     AudioChapterTableModel,
     ProjectPicker,
@@ -639,7 +640,7 @@ class AudioTab(QWidget):
             if total == 0:
                 nguon = "bản dịch" if use_translation else "bản gốc"
                 QMessageBox.information(
-                    self, "Đã đủ", f"Mọi chương ({nguon}) đều có audio giọng {voice}."
+                    self, "Đã đủ", f"Mọi chương ({nguon}) đều có audio giọng {voice_display_name(voice)}."
                 )
                 return
         else:
@@ -1172,13 +1173,13 @@ class AudioTab(QWidget):
                 "Chưa có audio",
                 "Chưa tải mục audio nào từ trang nguồn trong phạm vi đã chọn."
                 if voice == SOURCE_AUDIO_KEY
-                else f"Không có chương nào có audio giọng {voice} trong phạm vi đã chọn.",
+                else f"Không có chương nào có audio giọng {voice_display_name(voice)} trong phạm vi đã chọn.",
             )
             return
         n_chapters = sum(len(w.chapters) for w in windows)
         # A source window groups releases, not chapters — see `plan_source_windows`.
         unit = "mục" if voice == SOURCE_AUDIO_KEY else "chương"
-        label = "audio từ nguồn" if voice == SOURCE_AUDIO_KEY else f"giọng {voice}"
+        label = "audio từ nguồn" if voice == SOURCE_AUDIO_KEY else f"giọng {voice_display_name(voice)}"
         answer = QMessageBox.question(
             self,
             "Ghép audio",

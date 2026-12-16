@@ -585,7 +585,7 @@ class AudioChapterTableModel(QAbstractTableModel):
             if column == self.DURATION_COLUMN:
                 return format_duration(chapter.audio_seconds)
             if column == self.VOICE_COLUMN:
-                return chapter.audio_voice
+                return voice_display_name(chapter.audio_voice)
             if column == self.ERROR_COLUMN:
                 return chapter.audio_error
         if (
@@ -610,7 +610,7 @@ class AudioChapterTableModel(QAbstractTableModel):
             if column == self.DURATION_COLUMN:
                 return chapter.audio_seconds or 0.0
             if column == self.VOICE_COLUMN:
-                return (chapter.audio_voice or "").casefold()
+                return voice_display_name(chapter.audio_voice).casefold()
             if column == self.ERROR_COLUMN:
                 # "Which rows failed" is the question, and it is one click.
                 return (bool(chapter.audio_error), (chapter.audio_error or "").casefold())
@@ -666,6 +666,17 @@ class AudioChapterTableModel(QAbstractTableModel):
         self.dataChanged.emit(self.index(row, 0), self.index(row, self.columnCount() - 1))
         self.enabled_toggled.emit(chapter.index, new_enabled)
         return True
+
+
+def voice_display_name(voice: str) -> str:
+    """The short name a table cell shows for an `audio_voice`: a voice clone by its own
+    name (`🎙 Anh Minh`), anything else as it is."""
+    from noveltrans.tts import custom_voices
+
+    if custom_voices.is_clone_id(voice):
+        clone = custom_voices.get_custom_voice(voice)
+        return f"🎙 {clone.name}" if clone else "🎙 (giọng đã xoá)"
+    return voice or ""
 
 
 def audio_source_label(voice: str, pretty: dict[str, str] | None = None) -> str:

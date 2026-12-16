@@ -132,15 +132,32 @@ def list_custom_voices() -> list[CustomVoice]:
     return sorted(out, key=lambda v: (v.created, v.id))
 
 
+# voice id -> (voice.json mtime, the voice): table cells ask for a clone's name on every
+# repaint, so the file is re-read only when it changed (a rename rewrites it).
+_CACHE: dict[str, tuple[int, CustomVoice]] = {}
+
+
 def get_custom_voice(voice_id: str) -> CustomVoice | None:
     if not is_clone_id(voice_id):
         return None
     try:
         folder = _folder(voice_id)
-        data = _read_json(folder)
-    except (OSError, ValueError, KeyError, TypeError, TtsError):
+        stamp = (folder / VOICE_FILE).stat().st_mtime_ns
+    except (OSError, TtsError):
+        _CACHE.pop(voice_id, None)
         return None
-    return _from_json(data, folder) if data.get("id") == voice_id else None
+    hit = _CACHE.get(voice_id)
+    if hit and hit[0] == stamp and hit[1].folder == folder:
+        return hit[1]
+    try:
+        data = _read_json(folder)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if data.get("id") != voice_id:
+        return None
+    voice = _from_json(data, folder)
+    _CACHE[voice_id] = (stamp, voice)
+    return voice
 
 
 def voice_entries() -> list[tuple[str, str]]:
