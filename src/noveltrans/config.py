@@ -1129,6 +1129,22 @@ class AppConfig:
         self._s.setValue("video_show_bars", bool(value))
 
     @property
+    def video_layout(self) -> str:
+        """The video layout: "player" (the music player) or "vtuber" (avatar + chat).
+
+        An unknown stored value reads as the default, so a value from a newer build can
+        never reach the renderer.
+        """
+        from noveltrans.tts.video import DEFAULT_VIDEO_LAYOUT, VIDEO_LAYOUTS
+
+        value = str(self._s.value("video_layout", DEFAULT_VIDEO_LAYOUT))
+        return value if value in VIDEO_LAYOUTS else DEFAULT_VIDEO_LAYOUT
+
+    @video_layout.setter
+    def video_layout(self, value: str) -> None:
+        self._s.setValue("video_layout", str(value))
+
+    @property
     def video_thumbnail_title_align(self) -> str:
         """Which edge the cover title's lines are flush against: "left" or "right".
 

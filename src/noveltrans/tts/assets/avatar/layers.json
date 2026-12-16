@@ -1,0 +1,73 @@
+{
+ "canvas": 1024,
+ "layers": {
+  "body": [
+   202,
+   40
+  ],
+  "forehead": [
+   407,
+   231
+  ],
+  "eye_white": [
+   417,
+   300
+  ],
+  "iris": [
+   442,
+   311
+  ],
+  "eyes_closed": [
+   418,
+   301
+  ],
+  "mouth_open": [
+   470,
+   390
+  ],
+  "bangs": [
+   414,
+   238
+  ],
+  "hair": [
+   258,
+   245
+  ],
+  "expr_smile_upper": [
+   418,
+   274
+  ],
+  "expr_smile_mouth": [
+   470,
+   390
+  ],
+  "expr_surprised_upper": [
+   418,
+   272
+  ],
+  "expr_surprised_mouth": [
+   470,
+   390
+  ],
+  "expr_sad_upper": [
+   418,
+   274
+  ],
+  "expr_sad_mouth": [
+   470,
+   390
+  ],
+  "expr_curious_upper": [
+   418,
+   272
+  ],
+  "expr_curious_mouth": [
+   470,
+   390
+  ],
+  "sclera": [
+   430,
+   313
+  ]
+ }
+}

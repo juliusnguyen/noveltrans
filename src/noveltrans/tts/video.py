@@ -27,8 +27,10 @@ import functools
 import re
 import subprocess
 import tempfile
+import threading
 import time
 from collections.abc import Callable
+from typing import IO
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from importlib import resources
@@ -98,14 +100,35 @@ def video_preset(key: str) -> dict:
     return VIDEO_QUALITY_PRESETS.get(key, VIDEO_QUALITY_PRESETS[DEFAULT_VIDEO_QUALITY])
 
 
+# Video layouts. "player" is the original music-player skin; "vtuber" puts the narrating
+# avatar beside a livestream-style chat that shows the narration (see `tts/vtuber.py`).
+LAYOUT_PLAYER = "player"
+LAYOUT_VTUBER = "vtuber"
+VIDEO_LAYOUTS: dict[str, str] = {
+    LAYOUT_PLAYER: "Máy phát nhạc",
+    LAYOUT_VTUBER: "VTuber (avatar + khung chat)",
+}
+DEFAULT_VIDEO_LAYOUT = LAYOUT_VTUBER
+# The VTuber layout's avatar is drawn in Python, frame by frame, alongside the encode; it
+# is the bottleneck. Measured on Apple Silicon at 1080p (avatar at half the frame rate).
+_VTUBER_SPEED = 2.5
+
+
 # Leaving the visualizer out saves ~10-12% of the render on the CPU encoder (measured at
 # 1080p; more on a GPU encoder, where the filters are the bottleneck). Deliberately the
 # smallest of the measured gains, so the estimate stays conservative.
 _NO_BARS_SPEEDUP = 1.12
 
 
-def render_speed(preset: dict, show_bars: bool = True) -> float:
-    """The preset's encode rate (× real time), adjusted for the visualizer being off."""
+def render_speed(preset: dict, show_bars: bool = True, layout: str = LAYOUT_PLAYER) -> float:
+    """The preset's encode rate (× real time), adjusted for the visualizer being off.
+
+    The VTuber layout has neither vinyl nor bars; its avatar sets the pace instead, so the
+    rate is the slower of the encode and `_VTUBER_SPEED` (scaled for a smaller frame).
+    """
+    if layout == LAYOUT_VTUBER:
+        pixels = preset["width"] * preset["height"] / (1920 * 1080)
+        return min(preset["speed"] * _NO_BARS_SPEEDUP, _VTUBER_SPEED / max(pixels, 0.25))
     return preset["speed"] * (1.0 if show_bars else _NO_BARS_SPEEDUP)
 
 
@@ -830,22 +853,27 @@ DEFAULT_TITLE_ORDER = "part_first"  # "Phần N - {tên}" (117)
 
 
 def build_upload_title(
-    vn_title: str, part_num: int | None, order: str = DEFAULT_TITLE_ORDER
+    vn_title: str, part_num: int | None, order: str = DEFAULT_TITLE_ORDER,
+    layout: str = LAYOUT_PLAYER,
 ) -> str:
     """The video title: `{vn_title} - Phần {N}`, or `Phần {N} - {vn_title}` when `order` is
-    "part_first"; just `vn_title` for a whole-novel video.
+    "part_first"; just `vn_title` for a whole-novel video. A VTuber-layout video starts
+    with the stream tag, `【READING】{title}` (`vtuber.READING_TAG`).
 
     `part_num is None` means the single video covers the whole novel (no part split), so
     there is no "Phần N" to place. An unrecognised `order` reads as the default.
     """
+    from noveltrans.tts.vtuber import READING_TAG
+
     vn_title = (vn_title or "").strip()
+    tag = READING_TAG if layout == LAYOUT_VTUBER else ""
     if part_num is None:
-        return vn_title
+        return f"{tag}{vn_title}"
     if order not in TITLE_ORDERS:
         order = DEFAULT_TITLE_ORDER
     if order == "part_first":
-        return f"Phần {part_num} - {vn_title}"
-    return f"{vn_title} - Phần {part_num}"
+        return f"{tag}Phần {part_num} - {vn_title}"
+    return f"{tag}{vn_title} - Phần {part_num}"
 
 
 def _chapter_timestamp_lines(segments: list[MergeSegment]) -> list[str]:
@@ -970,30 +998,61 @@ def _run_ffmpeg(
     cancelled: Callable[[], bool] | None,
     deadline: float,
     what: str,
+    feed: Callable[[IO[bytes]], None] | None = None,
 ) -> None:
     """Run one ffmpeg command, polling for cancel/deadline. Raises on failure.
 
     stderr goes to a file (not a pipe) so a chatty ffmpeg can't fill a pipe buffer and
     deadlock while we poll — the same pattern as merge_chapters.
+
+    `feed`, when given, writes ffmpeg's stdin from a thread (the VTuber layout streams the
+    avatar frames this way) and the stream is closed when it returns. A cancel or timeout
+    kills ffmpeg, which breaks the pipe and ends the feeder; an error raised by the
+    feeder itself is re-raised here.
     """
+    feed_error: list[BaseException] = []
     with open(err_file, "w", encoding="utf-8") as err:
         try:
             proc = subprocess.Popen(
-                cmd, stdout=subprocess.DEVNULL, stderr=err, **no_console_kwargs()
+                cmd, stdin=subprocess.PIPE if feed else None,
+                stdout=subprocess.DEVNULL, stderr=err, **no_console_kwargs()
             )
         except FileNotFoundError as exc:
             raise TtsError("Không tìm thấy ffmpeg — cài ffmpeg để tạo video.") from exc
-        while True:
-            try:
-                proc.wait(timeout=0.3)
-                break
-            except subprocess.TimeoutExpired:
-                if cancelled is not None and cancelled():
+        feeder = None
+        if feed is not None:
+            def _feed() -> None:
+                try:
+                    feed(proc.stdin)
+                except (BrokenPipeError, OSError, ValueError):
+                    pass  # ffmpeg went away (cancel, error): its own exit code says why
+                except BaseException as exc:  # noqa: BLE001 — reported by the poller
+                    feed_error.append(exc)
                     _terminate(proc)
-                    raise MergeCancelled()
-                if time.monotonic() > deadline:
-                    _terminate(proc)
-                    raise TtsError(f"ffmpeg quá thời gian khi {what} — thử lô nhỏ hơn.")
+                finally:
+                    try:
+                        proc.stdin.close()
+                    except OSError:
+                        pass
+            feeder = threading.Thread(target=_feed, name="ffmpeg-feed", daemon=True)
+            feeder.start()
+        try:
+            while True:
+                try:
+                    proc.wait(timeout=0.3)
+                    break
+                except subprocess.TimeoutExpired:
+                    if cancelled is not None and cancelled():
+                        _terminate(proc)
+                        raise MergeCancelled()
+                    if time.monotonic() > deadline:
+                        _terminate(proc)
+                        raise TtsError(f"ffmpeg quá thời gian khi {what} — thử lô nhỏ hơn.")
+        finally:
+            if feeder is not None:
+                feeder.join(timeout=10)
+    if feed_error:
+        raise TtsError(f"Lỗi khi dựng avatar ({what}): {feed_error[0]}") from feed_error[0]
     if proc.returncode != 0:
         detail = err_file.read_text(encoding="utf-8", errors="replace").strip()[-300:]
         raise TtsError(f"ffmpeg trả lỗi (mã {proc.returncode}) khi {what}: {detail}")
@@ -1171,6 +1230,131 @@ def _filtergraph(width: int, height: int, subs_path: Path, font_dir: Path,
     )
 
 
+def _write_sidecars(segments: list[MergeSegment], out_path: Path, novel_title: str) -> None:
+    """The `.srt` and `.txt` written beside every rendered video, whatever its layout."""
+    # Companion subtitle track, timed from the TTS run itself (feature 040). Written
+    # only when some chapter in this part actually has cues: an empty .srt beside a
+    # video is worse than none, because it looks like subtitles that failed rather
+    # than audio recorded before cues existed.
+    srt, _covered, _total = part_srt(segments)
+    if srt.strip():
+        out_path.with_suffix(".srt").write_text(srt, encoding="utf-8")
+
+    # Companion YouTube description with clickable chapter timestamps.
+    out_path.with_suffix(".txt").write_text(
+        build_youtube_description(segments, novel_title), encoding="utf-8"
+    )
+
+
+def _chapter_spans(segments: list[MergeSegment]) -> list[tuple[float, float, str]]:
+    spans, t = [], 0.0
+    for seg in segments:
+        spans.append((t, t + seg.seconds, seg.title))
+        t += seg.seconds
+    return spans
+
+
+def _avatar_stride(fps: int) -> int:
+    """Draw the avatar on twos (every other frame, like hand-drawn anime) at 20 fps and
+    up: it halves the bottleneck and still reads as smooth."""
+    return 2 if fps >= 20 else 1
+
+
+def _vtuber_inputs(skin: Path, fps: int, avatar_size: int,
+                   avatar_fps: float) -> tuple[list[str], list[str]]:
+    """Inputs 0 (the looped skin) and 2 (raw RGBA avatar frames on stdin) around input 1."""
+    return ["-loop", "1", "-framerate", str(fps), "-i", str(skin)], [
+        "-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{avatar_size}x{avatar_size}",
+        "-framerate", f"{avatar_fps:g}", "-i", "pipe:0"]
+
+
+def _render_vtuber(
+    segments: list[MergeSegment], image_path: Path, out_path: Path, font_dir: Path,
+    novel_title: str, *, total: float, width: int, height: int, fps: int, font_name: str,
+    encoder: str, photo_focus, photo_zoom: float, qr_overlay: QrOverlay | None,
+    cancelled: Callable[[], bool] | None, deadline: float, spin_vinyl: bool = True,
+) -> None:
+    """Encode the VTuber layout (see `tts/vtuber.py`) into `out_path`.
+
+    The audio's loudness envelope is computed first (one decode pass); then ffmpeg reads
+    the static skin, the audio and the avatar frames, which a feeder thread renders
+    from the envelope and writes to its stdin while it encodes.
+    """
+    from noveltrans.tts.avatar import (
+        AvatarPerformer, AvatarRenderer, plan_expressions, speech_envelope,
+    )
+    from noveltrans.tts.vtuber import (
+        VtuberLayout, build_vtuber_ass, build_vtuber_skin, chat_messages, vtuber_filtergraph,
+    )
+
+    tmp_dir = Path(tempfile.mkdtemp(prefix="noveltrans-vtuber-"))
+    subs_file = tmp_dir / "chat.ass"
+    audio_file = tmp_dir / "audio.m4a"
+    skin_file = tmp_dir / "skin.png"
+    vinyl_file = tmp_dir / "vinyl.png"
+    err_file = tmp_dir / "err.txt"
+    qr_file = tmp_dir / "qr_card.png"
+    try:
+        has_qr = qr_overlay is not None
+        lay = VtuberLayout.of(width, height, has_qr=has_qr)
+        build_vinyl(font_dir / VINYL_LABEL, vinyl_file, size=lay.vinyl_size)
+        cues = part_cues(segments)[0]
+        subs_file.write_text(
+            build_vtuber_ass(chat_messages(segments, cues), _chapter_spans(segments),
+                             novel_title, total, width=width, height=height,
+                             font_name=font_name, font_file=font_dir / font_file_for(font_name),
+                             has_qr=has_qr),
+            encoding="utf-8")
+        qr_card = None
+        if has_qr:
+            qr_card = build_qr_card(qr_overlay.image, qr_file, width=lay.qr_w, height=lay.qr_h,
+                                    bank_name=qr_overlay.bank_name, account=qr_overlay.account,
+                                    font_path=font_dir / QR_CARD_FONT)
+        build_vtuber_skin(image_path, skin_file, width=width, height=height,
+                          font_path=font_dir / font_file_for(font_name),
+                          photo_focus=photo_focus, photo_zoom=photo_zoom, qr_card=qr_card)
+        _concat_audio([s.path for s in segments], audio_file, err_file, cancelled, deadline)
+
+        stride = _avatar_stride(fps)
+        level = speech_envelope(audio_file, fps, cancelled)
+        if cancelled is not None and cancelled():
+            raise MergeCancelled()
+
+        def feed(stdin) -> None:
+            renderer = AvatarRenderer(lay.avatar_size)
+            moods = plan_expressions(cues)
+            for i, pose in enumerate(AvatarPerformer(level, fps, expressions=moods).poses()):
+                if i % stride == 0:
+                    stdin.write(renderer.render(pose).tobytes())
+
+        def _encode_cmd(enc: str) -> list[str]:
+            skin_in, avatar_in = _vtuber_inputs(skin_file, fps, lay.avatar_size, fps / stride)
+            return [
+                "ffmpeg", "-y", *skin_in, "-i", str(audio_file), *avatar_in,
+                "-loop", "1", "-framerate", str(fps), "-i", str(vinyl_file),
+                "-filter_complex",
+                vtuber_filtergraph(width, height, subs_file, font_dir, has_qr=has_qr,
+                                   spin_vinyl=spin_vinyl, spin_seconds=_VINYL_SPIN_SECONDS),
+                "-map", "[v]", "-map", "1:a",
+                *video_encoder_args(enc), "-r", str(fps),
+                "-c:a", "copy", "-shortest", str(out_path),
+            ]
+
+        try:
+            _run_ffmpeg(_encode_cmd(encoder), err_file, cancelled, deadline, "tạo video VTuber",
+                        feed=feed)
+        except TtsError:
+            if encoder == DEFAULT_VIDEO_ENCODER:
+                raise
+            out_path.unlink(missing_ok=True)
+            _run_ffmpeg(_encode_cmd(DEFAULT_VIDEO_ENCODER), err_file, cancelled, deadline,
+                        "tạo video VTuber (đã thử lại bằng CPU sau khi GPU lỗi)", feed=feed)
+    finally:
+        for f in (subs_file, audio_file, skin_file, vinyl_file, qr_file, err_file):
+            f.unlink(missing_ok=True)
+        tmp_dir.rmdir()
+
+
 def render_video(
     segments: list[MergeSegment],
     image_path: Path,
@@ -1191,9 +1375,15 @@ def render_video(
     photo_focus: tuple[float, float] = DEFAULT_PHOTO_FOCUS,
     photo_zoom: float = DEFAULT_PHOTO_ZOOM,
     qr_overlay: QrOverlay | None = None,
+    layout: str = LAYOUT_PLAYER,
     cancelled: Callable[[], bool] | None = None,
 ) -> Path:
     """Render `segments` into an MP4 at `out_path`; also write the YouTube description.
+
+    `layout=LAYOUT_VTUBER` renders the VTuber layout instead (`_render_vtuber`): the avatar
+    narrating beside a chat box of the narration, the logo disc and QR card under the chat
+    (`spin_vinyl` still turns the disc). `bg_color`, `burn_subtitles`, `show_bars` and
+    `title_scale` belong to the player and are ignored.
 
     `qr_overlay`, when given, adds the donation QR card beside the logo disc (see
     `QrOverlay`); `None` keeps the layout without it.
@@ -1235,6 +1425,16 @@ def render_video(
     # The waveform makes this motion video (not a still), so the encode is slower than
     # 019's stillimage pass — give it more headroom.
     deadline = time.monotonic() + max(3600, int(total) * 6)
+
+    if layout == LAYOUT_VTUBER:
+        tmp_dir.rmdir()
+        _render_vtuber(segments, image_path, out_path, font_dir, novel_title, total=total,
+                       width=width, height=height, fps=fps, font_name=font_name,
+                       encoder=encoder, photo_focus=photo_focus, photo_zoom=photo_zoom,
+                       qr_overlay=qr_overlay, spin_vinyl=spin_vinyl, cancelled=cancelled,
+                       deadline=time.monotonic() + max(3600, int(total) * 8))
+        _write_sidecars(segments, out_path, novel_title)
+        return out_path
 
     try:
         # Shared with the .srt sidecar below, deliberately: one definition of where each
@@ -1305,18 +1505,7 @@ def render_video(
                 "tạo video (đã thử lại bằng CPU sau khi GPU lỗi)",
             )
 
-        # Companion subtitle track, timed from the TTS run itself (feature 040). Written
-        # only when some chapter in this part actually has cues: an empty .srt beside a
-        # video is worse than none, because it looks like subtitles that failed rather
-        # than audio recorded before cues existed.
-        srt, _covered, _total = part_srt(segments)
-        if srt.strip():
-            out_path.with_suffix(".srt").write_text(srt, encoding="utf-8")
-
-        # Companion YouTube description with clickable chapter timestamps.
-        out_path.with_suffix(".txt").write_text(
-            build_youtube_description(segments, novel_title), encoding="utf-8"
-        )
+        _write_sidecars(segments, out_path, novel_title)
         return out_path
     finally:
         for f in (subs_file, audio_file, skin_file, vinyl_file, knob_file, qr_file, err_file):
@@ -1348,9 +1537,12 @@ def render_preview_frame(
     photo_focus: tuple[float, float] = DEFAULT_PHOTO_FOCUS,
     photo_zoom: float = DEFAULT_PHOTO_ZOOM,
     qr_overlay: QrOverlay | None = None,
+    layout: str = LAYOUT_PLAYER,
     cancelled: Callable[[], bool] | None = None,
 ) -> Path:
     """Render ONE still PNG of the music-player video — a fast preview, no encode/audio.
+
+    `layout=LAYOUT_VTUBER` previews the VTuber layout instead (`_render_vtuber_preview`).
 
     Bakes the same skin/vinyl/knob and reuses the exact `_filtergraph` as a real render, so
     the preview is WYSIWYG (layout, photo, titles, font). Needs no chapter audio: a short
@@ -1361,6 +1553,12 @@ def render_preview_frame(
     """
     out_png = Path(out_png)
     out_png.parent.mkdir(parents=True, exist_ok=True)
+    if layout == LAYOUT_VTUBER:
+        return _render_vtuber_preview(
+            image_path, out_png, font_dir, novel_title, sample_chapter_title, width=width,
+            height=height, font_name=font_name, photo_focus=photo_focus,
+            photo_zoom=photo_zoom, qr_overlay=qr_overlay, spin_vinyl=spin_vinyl,
+            cancelled=cancelled)
     tmp_dir = Path(tempfile.mkdtemp(prefix="noveltrans-preview-"))
     subs_file = tmp_dir / "subs.ass"
     skin_file = tmp_dir / "skin.png"
@@ -1405,5 +1603,80 @@ def render_preview_frame(
         return out_png
     finally:
         for f in (subs_file, skin_file, vinyl_file, knob_file, qr_file, err_file):
+            f.unlink(missing_ok=True)
+        tmp_dir.rmdir()
+
+
+# Sample chat for the VTuber preview: what the narration looks like as it scrolls by.
+_VTUBER_PREVIEW_LINES = (
+    "Đêm ấy, trăng treo lơ lửng trên đỉnh núi, gió thổi qua rừng trúc nghe xào xạc.",
+    "Chàng thiếu niên ngồi bên đống lửa, lặng lẽ lật từng trang sách cũ.",
+    "Bỗng nhiên, từ phía xa vọng lại một tiếng sói tru dài.",
+)
+
+
+def _render_vtuber_preview(
+    image_path: Path, out_png: Path, font_dir: Path, novel_title: str,
+    sample_chapter_title: str, *, width: int, height: int, font_name: str, photo_focus,
+    photo_zoom: float, qr_overlay: QrOverlay | None, cancelled: Callable[[], bool] | None,
+    spin_vinyl: bool = True,
+) -> Path:
+    """One still of the VTuber layout: the skin, the avatar mid-sentence, a sample chat."""
+    from noveltrans.tts.avatar import AvatarRenderer, Motion
+    from noveltrans.tts.vtuber import (
+        ChatMessage, VtuberLayout, assign_nicknames, build_vtuber_ass, build_vtuber_skin,
+        load_nicknames, vtuber_filtergraph,
+    )
+
+    tmp_dir = Path(tempfile.mkdtemp(prefix="noveltrans-preview-"))
+    subs_file = tmp_dir / "chat.ass"
+    skin_file = tmp_dir / "skin.png"
+    avatar_file = tmp_dir / "avatar.png"
+    vinyl_file = tmp_dir / "vinyl.png"
+    qr_file = tmp_dir / "qr_card.png"
+    err_file = tmp_dir / "err.txt"
+    try:
+        has_qr = qr_overlay is not None
+        lay = VtuberLayout.of(width, height, has_qr=has_qr)
+        build_vinyl(font_dir / VINYL_LABEL, vinyl_file, size=lay.vinyl_size)
+        messages = assign_nicknames(
+            [ChatMessage(0.0, sample_chapter_title, system=True)] + [
+                ChatMessage(0.1 + 0.15 * i, line)
+                for i, line in enumerate(_VTUBER_PREVIEW_LINES)],
+            load_nicknames(), seed=7)
+        subs_file.write_text(
+            build_vtuber_ass(messages, [(0.0, _PREVIEW_TOTAL, sample_chapter_title)],
+                             novel_title, _PREVIEW_TOTAL, width=width, height=height,
+                             font_name=font_name, font_file=font_dir / font_file_for(font_name),
+                             has_qr=has_qr),
+            encoding="utf-8")
+        qr_card = None
+        if has_qr:
+            qr_card = build_qr_card(qr_overlay.image, qr_file, width=lay.qr_w, height=lay.qr_h,
+                                    bank_name=qr_overlay.bank_name, account=qr_overlay.account,
+                                    font_path=font_dir / QR_CARD_FONT)
+        build_vtuber_skin(image_path, skin_file, width=width, height=height,
+                          font_path=font_dir / font_file_for(font_name),
+                          photo_focus=photo_focus, photo_zoom=photo_zoom, qr_card=qr_card)
+        motion = Motion(seed=5, random_motions=False)
+        motion.express("smile", 10.0)  # show off an expression and its emote bubble
+        for _ in range(30):  # settle into a natural pose
+            pose = motion.step(1 / 25, talking=False, mouth=0.0)
+        AvatarRenderer(lay.avatar_size).render(pose).save(avatar_file)
+        _run_ffmpeg(
+            ["ffmpeg", "-y", "-loop", "1", "-framerate", str(_PREVIEW_FPS), "-i", str(skin_file),
+             "-f", "lavfi", "-t", "2", "-i", "anullsrc",
+             "-loop", "1", "-framerate", str(_PREVIEW_FPS), "-i", str(avatar_file),
+             "-loop", "1", "-framerate", str(_PREVIEW_FPS), "-i", str(vinyl_file),
+             "-filter_complex",
+             vtuber_filtergraph(width, height, subs_file, font_dir, has_qr=has_qr,
+                                spin_vinyl=spin_vinyl, spin_seconds=_VINYL_SPIN_SECONDS),
+             "-map", "[v]", "-ss", str(_PREVIEW_GRAB_T), "-frames:v", "1", "-update", "1",
+             str(out_png)],
+            err_file, cancelled, time.monotonic() + 120, "tạo ảnh xem trước",
+        )
+        return out_png
+    finally:
+        for f in (subs_file, skin_file, avatar_file, vinyl_file, qr_file, err_file):
             f.unlink(missing_ok=True)
         tmp_dir.rmdir()

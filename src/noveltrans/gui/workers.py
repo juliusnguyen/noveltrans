@@ -2966,6 +2966,7 @@ class VideoWorker(PausableWorker):
         title_order: str = "name_first",  # "{tên} - Phần N" | "part_first": "Phần N - {tên}"
         burn_subtitles: bool = False,  # also burn the narration into the video
         show_bars: bool = True,  # False → no audio visualiser (faster, smaller, roomier titles)
+        layout: str = "player",  # "player" (music player) | "vtuber" (avatar + chat)
         title_scale: float | None = None,  # in-video novel-title size multiplier; None → 1.0
         encoder: str = "libx264",  # video codec: "libx264" (CPU) | "h264_nvenc" (NVIDIA GPU)
         bg_color: str = "",  # background hex "#rrggbb"; "" → the default pastel gradient
@@ -3015,6 +3016,7 @@ class VideoWorker(PausableWorker):
         self.title_order = title_order
         self.burn_subtitles = burn_subtitles
         self.show_bars = show_bars
+        self.layout = layout
         self.title_scale = title_scale
         self.encoder = encoder
         self.bg_color = bg_color
@@ -3242,6 +3244,7 @@ class VideoWorker(PausableWorker):
                             photo_focus=clamp_photo_focus(self.photo_focus),
                             photo_zoom=clamp_photo_zoom(self.photo_zoom),
                             qr_overlay=self.qr_overlay,
+                            layout=self.layout,
                             # Cancel only — do NOT gate pause here. This callback is polled inside a
                             # deadline-bounded ffmpeg/TTS wait; holding it would trip the timeout, and
                             # synthesize_chapter buffers the whole chapter in RAM until it writes.
@@ -3294,7 +3297,7 @@ class VideoWorker(PausableWorker):
             return out_path.parent / (out_path.stem + ext)
 
         timed = with_real_durations(segments)
-        title = build_upload_title(novel_title, part_num, self.title_order)
+        title = build_upload_title(novel_title, part_num, self.title_order, self.layout)
         sidecar(".title.txt").write_text(title + "\n", encoding="utf-8")
 
         desc, _dropped = fit_video_description(
@@ -3608,10 +3611,12 @@ class VideoPreviewWorker(QThread):
         photo_focus: tuple[float, float] | None = None,  # small-photo framing; None → centre
         photo_zoom: float | None = None,  # small-photo zoom; None → 1.0
         qr_overlay=None,  # QrOverlay | None — donation QR card beside the logo
+        layout: str = "player",  # "player" (music player) | "vtuber" (avatar + chat)
         parent=None,
     ):
         super().__init__(parent)
         self.qr_overlay = qr_overlay
+        self.layout = layout
         self.image_path = Path(image_path)
         self.novel_title = novel_title
         self.sample_title = sample_title
@@ -3650,6 +3655,7 @@ class VideoPreviewWorker(QThread):
                     photo_focus=clamp_photo_focus(self.photo_focus),
                     photo_zoom=clamp_photo_zoom(self.photo_zoom),
                     qr_overlay=self.qr_overlay,
+                    layout=self.layout,
                 )
             self.done.emit(str(out))
         except TtsError as exc:

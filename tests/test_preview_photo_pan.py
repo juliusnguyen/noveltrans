@@ -24,6 +24,14 @@ from noveltrans.tts.player_skin import (
     pan_photo_focus,
 )
 
+@pytest.fixture(autouse=True)
+def _player_layout(monkeypatch):
+    """These tests cover the music-player layout; the app now defaults to VTuber."""
+    from noveltrans.tts import video
+
+    monkeypatch.setattr(video, "DEFAULT_VIDEO_LAYOUT", video.LAYOUT_PLAYER)
+
+
 
 def _config(tmp_path):
     config = AppConfig()

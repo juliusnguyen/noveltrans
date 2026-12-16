@@ -55,6 +55,7 @@ IDENTITY_KEYS: tuple[str, ...] = (
 # Per-novel override, seeded from the user's last-used value when the novel has none.
 WORKFLOW_KEYS: tuple[str, ...] = (
     "video_mode",
+    "video_layout",
     "video_quality",
     "video_encoder",
     "video_batch_size",
