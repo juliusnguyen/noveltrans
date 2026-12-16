@@ -210,3 +210,24 @@ Theo kế hoạch tách lớp của skill `nano-banana-live2d` (tóc sau/tóc d�
 - Bộ dựng của app dùng lưới mesh của Pillow (giải nghịch đảo chỉ ở đỉnh lưới 16 px, Pillow nội suy trong ô), nhanh hơn khoảng 10 lần so với `rig.py` (giải từng điểm ảnh), sai khác trung bình dưới 1/255. Avatar được vẽ ở nửa tốc độ khung hình ("on twos") và stream thẳng vào ffmpeg dưới dạng RGBA.
 - `rig.py` dùng chung mô hình chuyển động với app (import từ `noveltrans.tts.avatar`), chỉ giữ bộ dựng chính xác để làm preview và kiểm tra.
 
+
+## Biểu cảm và bong bóng emote (2026-12-16)
+
+Bốn biểu cảm, mỗi biểu cảm là một ảnh Gemini sửa từ `edit/head_crop.png` (lưu thành `edit/expr_<tên>_edit.png`), sau đó cắt thành 2 phần: mắt + lông mày (`upper`) và miệng (`mouth`). Miệng của biểu cảm chỉ hiện khi không nói; lúc đang nói thì miệng nhép theo giọng.
+
+```
+P=.venv/bin/python; M=design/avatar/style-A-scholar-v6.png; E=design/avatar/edit
+for e in smile surprised sad curious; do $P design/avatar/edit_cut.py expr $M $E/expr_${e}_edit.png $E $e; done
+for f in $E/layer_expr_*.png; do n=$(basename $f); cp $f design/avatar/rig/${n#layer_}; done
+$P design/avatar/pack_avatar.py design/avatar/rig src/noveltrans/tts/assets/avatar
+$P design/avatar/demo_expressions.py design/avatar/demo_expressions.mp4 <ảnh nền> [ảnh QR]
+```
+
+Phần chung cho mọi prompt: "STRICT PRESERVATION: everything else must stay pixel-identical: same canvas size, framing, scale and position; same round glasses (frames stay exactly where they are), nose, face outline, jawline, chin, hair and bangs, wolf mask, clothing, green background, colours, lineart and shading. Do not move, redraw or re-frame anything except the eyes, eyebrows and mouth. Output the full edited image at the same size."
+
+- **Cười tươi** (`smile`): Edit this full image. Change ONLY the facial expression to a bright, happy smile: her eyes become closed smiling anime eyes (upward-curved "^^" arcs with the eyelashes, at exactly the same position and width as the current eyes), the eyebrows relaxed and slightly raised, and the mouth a wider open happy smile showing a little of the upper teeth, centred at exactly the same position as the current mouth. + phần chung.
+- **Ngạc nhiên** (`surprised`): … to surprise: her eyes open wider (rounder, slightly larger irises with small highlights, at exactly the same position as the current eyes), the eyebrows raised high, and the mouth a small rounded open "o" shape centred at exactly the same position as the current mouth. + phần chung.
+- **Buồn / lo lắng** (`sad`): … to sad and worried: the eyebrows drawn together and tilted up in the middle (worried brows), the eyes slightly lowered and softened with the upper lids drooping a little (irises at exactly the same position as the current eyes), and the mouth a small closed downturned frown centred at exactly the same position as the current mouth. + phần chung.
+- **Tò mò** (`curious`): … to curious and thoughtful: her left eyebrow (on the viewer's right) raised higher and the other eyebrow slightly lowered, the eyes a little narrowed in an inquisitive look (irises at exactly the same position as the current eyes), and the mouth a small closed pursed "hmm" shape, slightly off-centre, at the same position as the current mouth. + phần chung.
+
+Kích hoạt theo phụ đề (`avatar.expression_for` / `plan_expressions`): từ khoá ngạc nhiên ("bỗng nhiên", "đột nhiên", "trời ơi"…) → `surprised`; từ khoá buồn ("khóc", "thở dài", "cô đơn"…) → `sad`; dấu `?` → `curious` (gần cuối câu); từ khoá vui ("cười", "vui", "xin chào"…) → `smile`; dấu `!` đứng một mình → `surprised`; câu không có cảm xúc thỉnh thoảng (6%) cười. Cùng một biểu cảm lặp liên tục thì bỏ bớt một nửa. Mỗi biểu cảm có động tác đầu đi kèm (nghiêng khi tò mò, cúi khi buồn, ngửa khi ngạc nhiên) và một bong bóng emote vẽ bằng code (♥, !, giọt nước, ?) hiện sau đầu.

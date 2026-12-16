@@ -19,6 +19,8 @@ import numpy as np
 from PIL import Image
 
 LAYERS = ["body", "forehead", "eye_white", "iris", "eyes_closed", "mouth_open", "bangs", "hair"]
+EXPRESSIONS = ["smile", "surprised", "sad", "curious"]
+LAYERS += [f"expr_{e}_{part}" for e in EXPRESSIONS for part in ("upper", "mouth")]
 
 
 def main() -> None:

@@ -1275,7 +1275,9 @@ def _render_vtuber(
     the static skin, the audio and the avatar frames, which a feeder thread renders
     from the envelope and writes to its stdin while it encodes.
     """
-    from noveltrans.tts.avatar import AvatarPerformer, AvatarRenderer, speech_envelope
+    from noveltrans.tts.avatar import (
+        AvatarPerformer, AvatarRenderer, plan_expressions, speech_envelope,
+    )
     from noveltrans.tts.vtuber import (
         VtuberLayout, build_vtuber_ass, build_vtuber_skin, chat_messages, vtuber_filtergraph,
     )
@@ -1315,7 +1317,8 @@ def _render_vtuber(
 
         def feed(stdin) -> None:
             renderer = AvatarRenderer(lay.avatar_size)
-            for i, pose in enumerate(AvatarPerformer(level, fps).poses()):
+            moods = plan_expressions(cues)
+            for i, pose in enumerate(AvatarPerformer(level, fps, expressions=moods).poses()):
                 if i % stride == 0:
                     stdin.write(renderer.render(pose).tobytes())
 
@@ -1651,8 +1654,9 @@ def _render_vtuber_preview(
                           font_path=font_dir / font_file_for(font_name),
                           photo_focus=photo_focus, photo_zoom=photo_zoom, qr_card=qr_card)
         motion = Motion(seed=5, random_motions=False)
-        for _ in range(30):  # settle into a natural mid-sentence pose
-            pose = motion.step(1 / 25, talking=True, mouth=0.45)
+        motion.express("smile", 10.0)  # show off an expression and its emote bubble
+        for _ in range(30):  # settle into a natural pose
+            pose = motion.step(1 / 25, talking=False, mouth=0.0)
         AvatarRenderer(lay.avatar_size).render(pose).save(avatar_file)
         _run_ffmpeg(
             ["ffmpeg", "-y", "-loop", "1", "-framerate", str(_PREVIEW_FPS), "-i", str(skin_file),

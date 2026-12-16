@@ -9,6 +9,10 @@ crop (`faceBox`) and are scaled back to known coordinates.
 Here the edits are made by hand in Gemini (no EvoLink API):
 
   crop  master.png out_dir         -> out_dir/head_crop.png (upload this to Gemini)
+  expr  master.png edited.png out_dir name
+        -> out_dir/layer_expr_<name>_upper.png (eyes + brows) and
+           out_dir/layer_expr_<name>_mouth.png: an expression edit split in two, so
+           the mouth can give way to lip sync while the eyes keep the expression.
   cut   master.png edited.png out.png --region eyes|mouth
         -> RGBA patch at master size, transparent everywhere but the changed
            pixels inside the region ellipse; composite it over the master.
@@ -33,6 +37,9 @@ REGIONS = {
     # redraws slightly off) is never part of the patch.
     "eyes": [(424, 315, 486, 366), (535, 307, 601, 356)],
     "mouth": [(476, 396, 558, 456)],
+    # Eyebrows, between the bangs and the top of the glasses (measured from the four
+    # expression edits). Cut by change, not solid, so the glasses frame stays the master's.
+    "brows": [(420, 282, 490, 316), (512, 272, 604, 314)],
 }
 # Solid regions copy the edit whole inside the ellipse instead of only the
 # changed pixels: a thresholded cut left bits of the open eye's upper lash
@@ -139,6 +146,17 @@ def cut(master: Image.Image, edited: Image.Image, region: str,
     return out
 
 
+def cut_expression(master: Image.Image, edited: Image.Image) -> tuple[Image.Image, Image.Image]:
+    """(upper, mouth) layers of an expression edit: eyes + brows, and the mouth."""
+    upper = cut(master, edited, "eyes")
+    brows = cut(master, edited, "brows")
+    a = np.asarray(upper, dtype=np.float32)
+    b = np.asarray(brows, dtype=np.float32)
+    # union: brows over eyes (they do not overlap much); keep the larger alpha
+    out = np.where(b[..., 3:4] > a[..., 3:4], b, a)
+    return Image.fromarray(out.astype(np.uint8)), cut(master, edited, "mouth")
+
+
 def main() -> None:
     p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -151,11 +169,20 @@ def main() -> None:
     k.add_argument("out")
     k.add_argument("--region", choices=sorted(REGIONS), required=True)
     k.add_argument("--squash", type=float, help="mouth only: shrink the opening by this factor")
+    x = sub.add_parser("expr")
+    x.add_argument("master")
+    x.add_argument("edited")
+    x.add_argument("out_dir")
+    x.add_argument("name")
     args = p.parse_args()
 
     master = Image.open(args.master)
     if args.cmd == "crop":
         crop(master).save(args.out)
+    elif args.cmd == "expr":
+        upper, mouth = cut_expression(master, Image.open(args.edited))
+        upper.save(f"{args.out_dir}/layer_expr_{args.name}_upper.png")
+        mouth.save(f"{args.out_dir}/layer_expr_{args.name}_mouth.png")
     else:
         cut(master, Image.open(args.edited), args.region, args.squash).save(args.out)
 

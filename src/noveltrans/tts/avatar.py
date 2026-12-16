@@ -16,7 +16,9 @@ Three parts, used by the VTuber video layout (`tts/vtuber.py`):
   mouth (8 opening levels) are small patches composited before the warp, and cached.
 * **Performance** (`speech_envelope`, `AvatarPerformer`): the audio level per video frame
   opens the mouth and dips the head on stressed syllables; at each pause after speech
-  (the end of a sentence) she nods or glances aside, the head following a little.
+  (the end of a sentence) she nods or glances aside, the head following a little; the
+  subtitles set her expression (`plan_expressions`: smile, surprised, sad, curious), shown
+  with an emote bubble behind her head.
 
 Needs numpy (present whenever TTS is installed); Pillow does the pixel work.
 """
@@ -26,6 +28,7 @@ from __future__ import annotations
 import json
 import math
 import random
+import re
 import subprocess
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -57,12 +60,25 @@ TURN, BREATH, HAIR_SWING, PHYSICS, WIND = 1.0, 1.0, 1.0, 1.0, 0.0
 # 0.2 / 0.22 of the eye box.
 GAZE_KX, GAZE_KY = 0.12, 0.10
 
+MOUTH_GATE_POSE = 0.08  # below this mouth target she is not talking (expression mouth shows)
 RATE = {"ax": 7, "ay": 7, "az": 6, "bx": 4, "bz": 4, "ebx": 16, "eby": 16, "mOpen": 24}
 # Every swinging part has its own spring: runtime SPRING_K, varied per part.
 SPRINGS = {"hair_L": (30, 4.2, 0.91, 0.0), "hair_R": (30, 4.2, 1.07, 2.1),
            "bangs": (46, 5.5, 1.0, 4.3)}  # k, c, stiffness factor, phase
 
 LAYERS = ["body", "forehead", "eye_white", "iris", "eyes_closed", "mouth_open", "bangs", "hair"]
+# Expressions: edit-cuts of the same master (design/avatar/edit_cut.py expr), each in two
+# parts so the mouth can give way to lip sync while the eyes and brows keep the mood.
+EXPRESSIONS = ("smile", "surprised", "sad", "curious")
+LAYERS += [f"expr_{e}_{part}" for e in EXPRESSIONS for part in ("upper", "mouth")]
+EXPR_RATE = 8.0  # how fast an expression fades in/out (per second, like RATE)
+# A little body language with each expression, added to the head targets.
+EXPR_POSE = {
+    "smile": {"az": -4.0, "ay": 0.05},
+    "surprised": {"ay": 0.18, "ax": 0.0},
+    "sad": {"ay": -0.2, "az": 3.0},
+    "curious": {"az": 9.0, "ax": 0.1},
+}
 
 
 def smoothstep(e0: float, e1: float, x):
@@ -103,6 +119,10 @@ class Pose:
     wind: float = 0.0  # wind amount, 0..2
     swing: dict = field(default_factory=lambda: {k: 0.0 for k in SPRINGS})
     hair_y: float = 0.0
+    expr: str = ""  # the expression showing ("" = neutral)
+    expr_w: float = 0.0  # its weight 0..1 (eyes and brows)
+    expr_mouth: float = 0.0  # its mouth's weight 0..1 (only while not talking)
+    expr_age: float = 0.0  # seconds since it started (the emote bubble pops in)
 
 
 def _nod(u, TG, fx):
@@ -145,6 +165,14 @@ class Motion:
         self.random_motions = random_motions
         self.next_motion = self.rng.uniform(8, 16)
         self.glance_until = -1.0
+        # expressions: the one showing, the one asked for, and until when
+        self.expr, self.expr_w, self.expr_mouth, self.expr_t0 = "", 0.0, 0.0, 0.0
+        self.want, self.want_until = "", -1.0
+
+    def express(self, name: str, seconds: float) -> None:
+        """Show expression `name` (one of EXPRESSIONS) for `seconds`, fading in and out.
+        A different one already showing fades out first."""
+        self.want, self.want_until = name, self.t + seconds
 
     def glance(self, x: float, y: float, seconds: float) -> None:
         """Look away to (x, y) (-1..1) for a while, the head turning a little with it,
@@ -184,6 +212,19 @@ class Motion:
             TG["ax"] += 0.3 * self.look["x"]
             TG["ay"] += 0.15 * self.look["y"]
 
+        # expression: fade towards the one asked for (swap only once the old one is gone)
+        want = self.want if t < self.want_until else ""
+        if want and self.expr != want and self.expr_w < 0.05:
+            self.expr, self.expr_t0 = want, t
+        target = 1.0 if want and self.expr == want else 0.0
+        self.expr_w += (target - self.expr_w) * (1 - math.exp(-dt * EXPR_RATE))
+        closed = 1.0 if mouth < MOUTH_GATE_POSE else 0.0
+        self.expr_mouth += (target * closed - self.expr_mouth) * (1 - math.exp(-dt * 20))
+        if self.expr_w < 0.01 and target == 0.0:
+            self.expr = ""
+        for k, v in EXPR_POSE.get(self.expr, {}).items():
+            TG[k] += v * self.expr_w
+
         if self.random_motions and self.motion is None and t > self.next_motion:
             self.play(rng.choices(["tilt", "breeze", "nod"], [0.45, 0.3, 0.25])[0])
             self.next_motion = t + rng.uniform(12, 25)
@@ -203,7 +244,7 @@ class Motion:
         # blink: open -> closed -> open over 0.16 s, next in 2.2-5.4 s, 15% double
         b = self.blink
         blinkF = 1.0
-        if b["t"] < 0 and t > b["next"]:
+        if b["t"] < 0 and t > b["next"] and self.expr_w < 0.3:  # no blinking mid-expression
             b["t"] = 0.0
         if b["t"] >= 0:
             b["t"] += dt
@@ -233,6 +274,8 @@ class Motion:
 
         return Pose(t=t, breath=breath, eye_open=max(0.0, blinkF * fx["eye"]), wind=wind,
                     swing={n: sp.x for n, sp in self.springs.items()}, hair_y=self.hairY.x,
+                    expr=self.expr, expr_w=self.expr_w, expr_mouth=self.expr_mouth,
+                    expr_age=t - self.expr_t0 if self.expr else 0.0,
                     **{k: P[k] for k in RATE})
 
 
@@ -415,6 +458,75 @@ def to_image(a: np.ndarray) -> Image.Image:
     return Image.fromarray((np.concatenate([rgb, a[..., 3:4]], -1) * 255 + 0.5).astype(np.uint8))
 
 
+# ------------------------------------------------------------------ emote bubbles
+
+BUBBLE_SIZE = 190  # canvas px
+BUBBLE_AT = (742.0, 178.0)  # bubble centre on the canvas: above-right of the head
+_BUBBLE_SYMBOL = {  # expression -> (symbol, colour)
+    "smile": ("heart", (255, 92, 138)),
+    "surprised": ("!", (255, 120, 40)),
+    "sad": ("drop", (70, 150, 255)),
+    "curious": ("?", (150, 100, 240)),
+}
+
+
+def _faded(img: Image.Image, k: float) -> Image.Image:
+    """`img` with its alpha multiplied by k."""
+    if k >= 0.999:
+        return img
+    out = img.copy()
+    out.putalpha(img.getchannel("A").point(lambda v: int(v * k)))
+    return out
+
+
+def emote_bubble(expr: str, size: int) -> Image.Image:
+    """A round speech bubble with a tail towards the head (down-left) and the
+    expression's symbol: a heart, "!", a tear drop or "?". Drawn 4x and scaled down."""
+    k = 4
+    n = max(8, size) * k
+    img = Image.new("RGBA", (n, n), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    r = n * 0.40
+    cx, cy = n * 0.54, n * 0.44
+    edge = (60, 50, 80, 255)
+    ow = max(2, round(n * 0.025))
+    tail = [(cx - r * 0.55, cy + r * 0.62), (n * 0.08, n * 0.95), (cx - r * 0.05, cy + r * 0.82)]
+    # soft shadow
+    sh = Image.new("RGBA", (n, n), (0, 0, 0, 0))
+    ImageDraw.Draw(sh).ellipse((cx - r, cy - r + n * 0.03, cx + r, cy + r + n * 0.03),
+                               fill=(0, 0, 0, 70))
+    img.alpha_composite(sh.filter(ImageFilter.GaussianBlur(n * 0.02)))
+    d.polygon(tail, fill=edge)
+    d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=edge)
+    inner = [(x + (cx - x) * 0.0, y) for x, y in tail]
+    d.polygon([(inner[0][0] + ow, inner[0][1] - ow), (inner[1][0] + ow * 1.6, inner[1][1] - ow * 2.2),
+               (inner[2][0] - ow * 0.3, inner[2][1] - ow)], fill=(255, 255, 255, 255))
+    d.ellipse((cx - r + ow, cy - r + ow, cx + r - ow, cy + r - ow), fill=(255, 255, 255, 255))
+    symbol, rgb = _BUBBLE_SYMBOL[expr]
+    col = rgb + (255,)
+    s = r * 0.55
+    if symbol == "heart":
+        lobe = s * 0.52
+        d.ellipse((cx - s, cy - s * 0.6, cx - s + 2 * lobe, cy - s * 0.6 + 2 * lobe), fill=col)
+        d.ellipse((cx + s - 2 * lobe, cy - s * 0.6, cx + s, cy - s * 0.6 + 2 * lobe), fill=col)
+        d.polygon([(cx - s * 0.97, cy - s * 0.05), (cx + s * 0.97, cy - s * 0.05), (cx, cy + s * 0.95)],
+                  fill=col)
+    elif symbol == "drop":
+        d.ellipse((cx - s * 0.62, cy - s * 0.05, cx + s * 0.62, cy + s * 1.0), fill=col)
+        d.polygon([(cx - s * 0.58, cy + s * 0.3), (cx, cy - s * 0.95), (cx + s * 0.58, cy + s * 0.3)],
+                  fill=col)
+        d.ellipse((cx - s * 0.32, cy + s * 0.32, cx - s * 0.08, cy + s * 0.62),
+                  fill=(255, 255, 255, 200))
+    else:
+        from PIL import ImageFont
+
+        font_path = Path(str(resources.files("noveltrans.tts") / "assets" / "NotoSans-Regular.ttf"))
+        font = ImageFont.truetype(str(font_path), round(s * 2.3))
+        d.text((cx, cy + s * 0.05), symbol, font=font, fill=col, anchor="mm",
+               stroke_width=round(s * 0.09), stroke_fill=col)
+    return img.resize((size, size), Image.LANCZOS)
+
+
 # ------------------------------------------------------------------ renderer
 
 
@@ -469,6 +581,15 @@ class AvatarRenderer:
             self.hair[name] = (self._scaled(src).convert("RGBa"), box)
         self.full_box = (0, 0, self.size, self.size)
         self._grids: dict[tuple, tuple] = {}
+        # expressions: (upper patch, mouth patch) per name, at the output size
+        self.expr = {}
+        for e in EXPRESSIONS:
+            parts = []
+            for part in ("upper", "mouth"):
+                a = L[f"expr_{e}_{part}"]
+                parts.append(self._patch(a, bbox(a[..., 3], 2)))
+            self.expr[e] = tuple(parts)
+        self.bubbles = {e: emote_bubble(e, round(BUBBLE_SIZE * self.s)) for e in EXPRESSIONS}
 
     # -- preparation
 
@@ -557,6 +678,12 @@ class AvatarRenderer:
         face = self.base.copy()
         eyes, at = self._eyes(p)
         face.alpha_composite(eyes, at)
+        if p.expr in self.expr:
+            (upper, uat), (emouth, mat) = self.expr[p.expr]
+            if p.expr_w > 0.01:
+                face.alpha_composite(_faded(upper, p.expr_w), uat)
+            if p.expr_mouth > 0.01:
+                face.alpha_composite(_faded(emouth, p.expr_mouth), mat)
         mo = min(max(p.mOpen, 0.0), 1.0)
         # Mouth: the nearest opening level. A cross-fade from the closed mouth would show
         # the smile line through the opening, so it snaps to the thinnest level instead.
@@ -572,7 +699,26 @@ class AvatarRenderer:
             part = src.transform((box[2] - box[0], box[3] - box[1]), Image.MESH, mesh,
                                  Image.BILINEAR)
             out.alpha_composite(part.convert("RGBA"), (box[0], box[1]))
+        if p.expr in self.bubbles and p.expr_w > 0.02:
+            out = self._behind(out, p)
         return out
+
+    def _behind(self, figure: Image.Image, p: Pose) -> Image.Image:
+        """The expression's emote bubble beside the head, behind the avatar: it pops in
+        (overshooting a little), bobs gently, and fades out with the expression."""
+        u = min(p.expr_age / 0.3, 1.0)
+        pop = 1 + 0.25 * math.sin(u * math.pi) if u < 1 else 1.0  # ease out with overshoot
+        scale = (0.4 + 0.6 * u) * pop
+        img = self.bubbles[p.expr]
+        side = max(2, round(img.width * scale))
+        b = img.resize((side, side), Image.BILINEAR) if side != img.width else img
+        b = _faded(b, min(1.0, p.expr_w * 1.2))
+        cx = BUBBLE_AT[0] * self.s + p.ax * 14 * self.s
+        cy = (BUBBLE_AT[1] + 6 * math.sin(p.t * 2.6)) * self.s - p.ay * 10 * self.s
+        canvas = Image.new("RGBA", figure.size, (0, 0, 0, 0))
+        canvas.alpha_composite(b, (round(cx - side / 2), round(cy - side / 2)))
+        canvas.alpha_composite(figure)
+        return canvas
 
 
 # ------------------------------------------------------------------ audio-driven performance
@@ -624,6 +770,71 @@ def speech_envelope(audio: Path, fps: float, cancelled: Callable[[], bool] | Non
     return (rms / max(ref, 1e-6)).astype(np.float32)
 
 
+# Words that set the mood of a line (lower case; matched as whole words). Checked in this
+# order — surprise words, sad words, "?", happy words, then a bare "!" — so a line that is
+# both sad and surprised reads as surprised, and "vui quá!" smiles.
+EXPRESSION_WORDS = {
+    "surprised": ("bỗng nhiên", "đột nhiên", "bất ngờ", "trời ơi", "trời đất", "chẳng lẽ",
+                  "kinh ngạc", "sững sờ", "giật mình", "không thể nào", "thì ra", "hóa ra",
+                  "ngạc nhiên", "choáng"),
+    "sad": ("buồn", "khóc", "nước mắt", "đau lòng", "đau đớn", "thở dài", "tuyệt vọng",
+            "cô đơn", "tiếc nuối", "lo lắng", "lo âu", "sợ hãi", "chết", "thương tâm", "xót xa"),
+    "smile": ("haha", "hihi", "hehe", "cười", "vui", "hạnh phúc", "vui vẻ", "mừng rỡ",
+              "tuyệt vời", "xin chào", "cảm ơn", "đáng yêu", "hân hoan", "thích thú"),
+}
+_EXPR_RE = {e: re.compile(r"(?<!\w)(" + "|".join(map(re.escape, words)) + r")(?!\w)")
+            for e, words in EXPRESSION_WORDS.items()}
+
+
+def expression_for(text: str) -> str:
+    """The mood of one subtitle line: "surprised", "sad", "smile", "curious" or ""."""
+    t = (text or "").lower().replace("buồn ngủ", "")  # sleepy, not sad
+    if _EXPR_RE["surprised"].search(t):
+        return "surprised"
+    if _EXPR_RE["sad"].search(t):
+        return "sad"
+    if "?" in t:
+        return "curious"
+    if _EXPR_RE["smile"].search(t):
+        return "smile"
+    if "!" in t:  # an exclamation with no other mood
+        return "surprised"
+    return ""
+
+
+def plan_expressions(cues, seed: int = 11, idle_smile: float = 0.06,
+                     repeat_skip: float = 0.5) -> list[tuple[float, float, str]]:
+    """(start, seconds, expression) for a part's cues.
+
+    A line with a mood (`expression_for`) shows it from just after it starts until a
+    little after it ends, at most 5 s; a question shows curiosity near its end, where the
+    "?" is heard. The same mood twice in a row within 10 s is skipped `repeat_skip` of the
+    time, so a string of questions does not look mechanical; a line with no mood smiles
+    `idle_smile` of the time. When the next line has its own mood, the previous one is
+    cut short for it (Motion fades one out before the next fades in)."""
+    rng = random.Random(seed)
+    out: list[tuple[float, float, str]] = []
+    last_end, last_mood = -1e9, ""
+    for cue in cues:
+        mood = expression_for(cue.text)
+        if not mood:
+            if rng.random() >= idle_smile:
+                continue
+            mood = "smile"
+        start = max(cue.start, cue.end - 1.4) if mood == "curious" else cue.start + 0.3
+        if mood == last_mood and start - last_end < 10 and rng.random() < repeat_skip:
+            continue
+        if out and start < last_end:  # the previous one overlaps: cut it short
+            s0, _d, e0 = out[-1]
+            if start - s0 < 1.0:
+                continue  # too short to read: keep the previous one instead
+            out[-1] = (s0, start - s0, e0)
+        seconds = min(5.0, max(1.5, cue.end + 0.7 - start))
+        out.append((start, seconds, mood))
+        last_end, last_mood = start + seconds, mood
+    return out
+
+
 class AvatarPerformer:
     """Turns a loudness envelope into poses, one per video frame.
 
@@ -639,8 +850,11 @@ class AvatarPerformer:
     MIN_PAUSE, MIN_SPEECH, COOLDOWN = 0.28, 0.8, 2.5
     NOD_SHARE, QUIET_SHARE = 0.5, 0.15  # of the sentence ends: nods; ones left alone
 
-    def __init__(self, level: np.ndarray, fps: float, seed: int = 11):
+    def __init__(self, level: np.ndarray, fps: float, seed: int = 11,
+                 expressions: list[tuple[float, float, str]] | None = None):
         self.fps = float(fps)
+        # (start, seconds, name) -> frame -> (name, seconds), see `plan_expressions`
+        self.expressions = {int(round(s * self.fps)): (e, d) for s, d, e in (expressions or [])}
         self.n = int(level.size)
         self.mouth = (np.clip((level - MOUTH_GATE) / (1 - MOUTH_GATE), 0, 1) ** 0.7
                       ).astype(np.float32)
@@ -690,5 +904,8 @@ class AvatarPerformer:
                 else:
                     m.glance(rng.choice([-1, 1]) * rng.uniform(0.5, 0.8),
                              rng.uniform(-0.1, 0.35), ev[1])
+            mood = self.expressions.get(i)
+            if mood:
+                m.express(*mood)
             yield m.step(dt, talking=bool(self.talking[i]), mouth=float(self.mouth[i]),
                          energy=float(self.energy[i]))

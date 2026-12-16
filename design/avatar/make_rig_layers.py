@@ -23,6 +23,7 @@ Writes to out_dir (RGBA, master size, pixel-registered):
   iris.png      the irises alone (move for gaze)
   sclera.png    L mask the irises are clipped to
   eyes_closed.png, mouth_half.png, mouth_open.png  copied from the edit-cut layers
+  expr_<name>_upper.png, expr_<name>_mouth.png    expressions, from `edit_cut.py expr`
 """
 
 import shutil
@@ -154,6 +155,9 @@ def main() -> None:
 
     for name in ("eyes_closed", "mouth_half", "mouth_open"):
         shutil.copy(edits / f"layer_{name}.png", out / f"{name}.png")
+    # expressions (edit_cut.py expr): eyes + brows, and the mouth
+    for layer in sorted(edits.glob("layer_expr_*.png")):
+        shutil.copy(layer, out / layer.name.removeprefix("layer_"))
     print("rig layers written to", out)
 
 

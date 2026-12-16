@@ -403,3 +403,105 @@ def test_render_video_vtuber_end_to_end(tmp_path):
     assert out.with_suffix(".srt").read_text(encoding="utf-8").count("-->") == 2
     assert out.with_suffix(".txt").is_file()
     assert not list(tmp_path.glob("noveltrans-vtuber-*"))
+
+
+# -- expressions and emote bubbles ---------------------------------------------
+
+
+@pytest.mark.parametrize("text, mood", [
+    ("Bỗng nhiên, từ phía xa vọng lại một tiếng sói tru dài.", "surprised"),
+    ("Cẩn thận!", "surprised"),
+    ("Nàng bật khóc.", "sad"),
+    ("Hắn thở dài.", "sad"),
+    ("Cậu là ai?", "curious"),
+    ("Haha, thật thú vị.", "smile"),
+    ("Hôm nay vui quá!", "smile"),  # a happy exclamation smiles, it is not a surprise
+    ("Tôi buồn ngủ quá.", ""),  # sleepy is not sad
+    ("Trời tối dần.", ""),
+    ("Bỗng nhiên hắn khóc.", "surprised"),  # surprise wins over sadness
+])
+def test_expression_for_reads_the_mood_of_a_line(text, mood):
+    assert avatar.expression_for(text) == mood
+
+
+def test_plan_expressions_follows_the_lines():
+    cues = [Cue(0.0, 3.0, "Xin chào, hôm nay mình rất vui!"), Cue(3.4, 7.0, "Trời tối dần."),
+            Cue(7.4, 10.0, "Bỗng nhiên có tiếng động."), Cue(10.4, 13.0, "Hắn thở dài."),
+            Cue(13.4, 17.0, "Rốt cuộc là ai đứng sau chuyện này?")]
+    plan = avatar.plan_expressions(cues, seed=1, idle_smile=0.0)
+    assert [e for _s, _d, e in plan] == ["smile", "surprised", "sad", "curious"]
+    starts = {e: (s, d) for s, d, e in plan}
+    assert starts["surprised"][0] == pytest.approx(7.7)
+    assert starts["curious"][0] == pytest.approx(17.0 - 1.4)  # near the "?" at the end
+    # back to back: each one ends where the next begins, never overlapping
+    assert all(a[0] + a[1] <= b[0] + 1e-9 for a, b in zip(plan, plan[1:]))
+    assert all(1.0 <= d <= 5.0 for _s, d, _e in plan)
+
+
+def test_plan_expressions_thins_out_a_run_of_the_same_mood():
+    cues = [Cue(i * 4.0, i * 4.0 + 3.0, f"Câu hỏi số {i}?") for i in range(40)]
+    plan = avatar.plan_expressions(cues, seed=3)
+    assert 5 < len(plan) < 35
+
+
+def test_an_expression_fades_in_holds_and_fades_out():
+    m = avatar.Motion(seed=1, random_motions=False)
+    m.express("sad", 2.0)
+    poses = [m.step(1 / 25) for _ in range(100)]  # 4 s
+    assert poses[0].expr == "sad" and poses[0].expr_w < 0.5
+    assert poses[40].expr_w > 0.95 and poses[40].expr_mouth > 0.9
+    assert poses[-1].expr == "" and poses[-1].expr_w < 0.01
+    # no blink while the expression shows
+    assert all(p.eye_open == 1.0 for p in poses[5:50])
+
+
+def test_the_expression_mouth_gives_way_to_talking():
+    m = avatar.Motion(seed=1, random_motions=False)
+    m.express("smile", 5.0)
+    for _ in range(40):
+        p = m.step(1 / 25, talking=True, mouth=0.7)
+    assert p.expr_w > 0.95 and p.expr_mouth < 0.05
+
+
+def test_a_new_expression_waits_for_the_old_one_to_fade():
+    m = avatar.Motion(seed=1, random_motions=False)
+    m.express("smile", 5.0)
+    for _ in range(30):
+        m.step(1 / 25)
+    m.express("surprised", 3.0)
+    p = m.step(1 / 25)
+    assert p.expr == "smile"  # fading out first, never two faces mixed
+    for _ in range(25):
+        p = m.step(1 / 25)
+    assert p.expr == "surprised"
+
+
+def test_performer_plays_planned_expressions():
+    level = _envelope(25, [(1, 0), (3, 0.8), (2, 0)])
+    perf = avatar.AvatarPerformer(level, 25, seed=1, expressions=[(1.2, 2.0, "curious")])
+    poses = list(perf.poses())
+    assert poses[25].expr == "" and poses[50].expr == "curious"
+
+
+def test_renderer_draws_the_expression_and_its_bubble_behind_the_head():
+    r = avatar.AvatarRenderer(256)
+    neutral = np.asarray(r.render(avatar.Pose())).astype(int)
+    sad = np.asarray(r.render(avatar.Pose(expr="sad", expr_w=1.0, expr_mouth=1.0,
+                                          expr_age=1.0))).astype(int)
+    changed = np.abs(sad - neutral).sum(-1) > 40
+    # the face changed (eyes and brows, mouth) ...
+    assert changed[70:120, 100:155].any()
+    # ... and the bubble appeared above-right of the head, where the canvas was empty
+    bx, by = (round(v * 256 / 1024) for v in avatar.BUBBLE_AT)
+    assert neutral[by, bx + 10, 3] == 0 and sad[by, bx + 10, 3] == 255
+
+
+@pytest.mark.parametrize("expr", avatar.EXPRESSIONS)
+def test_emote_bubbles(expr):
+    b = avatar.emote_bubble(expr, 120)
+    assert b.size == (120, 120) and b.mode == "RGBA"
+    a = np.asarray(b)
+    assert a[..., 3].mean() > 40  # a bubble, not an empty square
+    # the symbol is coloured (not only white bubble and dark outline)
+    rgb = a[a[..., 3] > 250][:, :3].astype(int)
+    assert (rgb.max(1) - rgb.min(1) > 80).any()
