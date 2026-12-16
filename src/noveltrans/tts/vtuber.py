@@ -14,7 +14,8 @@ The alternative to the music-player layout (`player_skin.py`). Layers, back to f
   * the ASS track (`build_vtuber_ass`): the novel and chapter titles top-left, and the chat.
 
 The chat is the narration subtitles pushed up: when a cue starts, it arrives at the bottom
-of the chat as a message from the narrator and the older messages slide up to make room;
+of the chat as a message from a random viewer nickname (`assets/chat_nicknames.txt`)
+and the older messages slide up to make room;
 the oldest scroll out of the top. A new chapter arrives as a system line. libass advances
 lines by exactly the font size, so every message's height is known in advance and each
 interval between two arrivals is one event per visible message, moved by `\\move`.
@@ -23,7 +24,10 @@ interval between two arrivals is one event per visible message, moved by `\\move
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+import random
+import zlib
+from dataclasses import dataclass, replace
+from importlib import resources
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
@@ -36,12 +40,17 @@ from noveltrans.tts.player_skin import (
 )
 from noveltrans.tts.thumbnail import _wrap_title
 
-CHAT_NAME = "Người kể chuyện"  # who the narration messages come from
+CHAT_NAME = "Người kể chuyện"  # the sender when no nickname list can be read
+NICKNAMES_FILE = "chat_nicknames.txt"  # bundled list (assets/): who the messages come from
 CHAT_HEADER = "Trò chuyện trực tiếp"
 LIVE_TEXT = "LIVE"
 _LIVE_RED = (230, 38, 52)
 _PANEL = (16, 14, 26, 196)
-_NAME_RGB = (255, 196, 92)  # the narrator's name: warm amber
+# Sender names get one of these, fixed per name, like a live chat's username colours.
+_NAME_COLOURS = (
+    (255, 196, 92), (126, 214, 255), (255, 138, 160), (156, 230, 140), (205, 160, 255),
+    (255, 170, 110), (110, 230, 210), (240, 220, 110), (255, 150, 220), (170, 190, 255),
+)
 _TEXT_RGB = (240, 238, 246)
 _SYSTEM_RGB = (170, 200, 255)  # chapter lines: soft blue
 _SCROLL_MS = 220  # how long the push-up takes
@@ -212,11 +221,12 @@ def build_vtuber_skin(
 
 @dataclass(frozen=True)
 class ChatMessage:
-    """One chat line: a narration cue (from the narrator) or a chapter announcement."""
+    """One chat line: a narration cue (sent by `name`) or a chapter announcement."""
 
     start: float
     text: str
     system: bool = False
+    name: str = ""  # the sender; "" means CHAT_NAME
 
 
 def ass_font(font_file: Path, size: int):
@@ -240,6 +250,12 @@ def _colour(rgb: tuple[int, int, int], alpha: int = 0) -> str:
     return f"&H{alpha:02X}{b:02X}{g:02X}{r:02X}"
 
 
+def _tag_colour(rgb: tuple[int, int, int]) -> str:
+    """A colour for an inline `\\c` override: `&HBBGGRR&` (no alpha byte, closed)."""
+    r, g, b = rgb
+    return f"&H{b:02X}{g:02X}{r:02X}&"
+
+
 def _clean(text: str) -> str:
     """One line of plain text, safe inside an ASS event (no override braces, no breaks)."""
     text = " ".join((text or "").replace("{", "(").replace("}", ")").split())
@@ -254,6 +270,43 @@ def _ellipsise(font, text: str, max_width: float) -> str:
     return text.rstrip() + "…"
 
 
+def load_nicknames(path: Path | None = None) -> list[str]:
+    """The chat senders: one nickname per line of `assets/chat_nicknames.txt`.
+
+    Blank lines and `#` comments are skipped, duplicates dropped. An unreadable or empty
+    file falls back to the single narrator name, so a render never fails on it."""
+    if path is None:
+        path = Path(str(resources.files("noveltrans.tts") / "assets" / NICKNAMES_FILE))
+    try:
+        lines = Path(path).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return [CHAT_NAME]
+    names = [_clean(line) for line in lines if line.strip() and not line.lstrip().startswith("#")]
+    return list(dict.fromkeys(n for n in names if n)) or [CHAT_NAME]
+
+
+def name_colour(name: str) -> tuple[int, int, int]:
+    """The colour of a sender's name: picked by the name, so it is the same everywhere."""
+    return _NAME_COLOURS[zlib.crc32(name.encode("utf-8")) % len(_NAME_COLOURS)]
+
+
+def assign_nicknames(messages: list[ChatMessage], nicknames: list[str],
+                     seed: int = 0) -> list[ChatMessage]:
+    """Give every narration message a random sender, never the same twice in a row.
+
+    Seeded, so re-rendering the same part gives the same chat."""
+    rng = random.Random(seed)
+    out, last = [], None
+    for m in messages:
+        if m.system:
+            out.append(m)
+            continue
+        pool = [n for n in nicknames if n != last] or nicknames
+        last = rng.choice(pool)
+        out.append(replace(m, name=last))
+    return out
+
+
 def layout_message(msg: ChatMessage, font, width: int, name: str = CHAT_NAME) -> list[str]:
     """Wrap a message into chat lines (plain text; the first starts after the name).
 
@@ -264,7 +317,7 @@ def layout_message(msg: ChatMessage, font, width: int, name: str = CHAT_NAME) ->
     if msg.system:
         lines = _wrap_title(text, font, width) or [""]
     else:
-        prefix = _clean(name) + "  "
+        prefix = _clean(msg.name or name) + "  "
         # the name is drawn bold: measure it a little wider than the regular font says
         pad_w = font.getlength(prefix) * _BOLD_SLACK
         # a placeholder word as wide as the name stands in for it while wrapping
@@ -280,13 +333,16 @@ def layout_message(msg: ChatMessage, font, width: int, name: str = CHAT_NAME) ->
 def _message_text(msg: ChatMessage, lines: list[str], name: str) -> str:
     body = "\\N".join(lines)
     if msg.system:
-        return f"{{\\c{_colour(_SYSTEM_RGB)}\\i1}}{body}"
-    return (f"{{\\c{_colour(_NAME_RGB)}\\b1}}{_clean(name)}{{\\b0\\c{_colour(_TEXT_RGB)}}}"
-            f"  {body}")
+        return f"{{\\c{_tag_colour(_SYSTEM_RGB)}\\i1}}{body}"
+    sender = _clean(msg.name or name)
+    return (f"{{\\c{_tag_colour(name_colour(sender))}\\b1}}{sender}"
+            f"{{\\b0\\c{_tag_colour(_TEXT_RGB)}}}  {body}")
 
 
-def chat_messages(segments, cues) -> list[ChatMessage]:
-    """Chapter announcements at each chapter start plus one message per narration cue."""
+def chat_messages(segments, cues, nicknames: list[str] | None = None) -> list[ChatMessage]:
+    """Chapter announcements at each chapter start plus one message per narration cue,
+    each sent by a random nickname (`load_nicknames()` unless given). The draw is seeded
+    by the part's chapter titles, so the same part always gets the same chat."""
     out, t = [], 0.0
     for seg in segments:
         title = (getattr(seg, "title", "") or "").strip()
@@ -295,7 +351,9 @@ def chat_messages(segments, cues) -> list[ChatMessage]:
         t += float(seg.seconds)
     out.extend(ChatMessage(c.start, c.text) for c in cues if _clean(c.text))
     # stable: at the same instant the chapter line comes before its first sentence
-    return sorted(out, key=lambda m: (m.start, not m.system))
+    out.sort(key=lambda m: (m.start, not m.system))
+    seed = zlib.crc32("\n".join(getattr(s, "title", "") or "" for s in segments).encode("utf-8"))
+    return assign_nicknames(out, nicknames if nicknames is not None else load_nicknames(), seed)
 
 
 def build_vtuber_ass(

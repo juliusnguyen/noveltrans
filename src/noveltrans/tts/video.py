@@ -1616,7 +1616,8 @@ def _render_vtuber_preview(
     """One still of the VTuber layout: the skin, the avatar mid-sentence, a sample chat."""
     from noveltrans.tts.avatar import AvatarRenderer, Motion
     from noveltrans.tts.vtuber import (
-        ChatMessage, VtuberLayout, build_vtuber_ass, build_vtuber_skin, vtuber_filtergraph,
+        ChatMessage, VtuberLayout, assign_nicknames, build_vtuber_ass, build_vtuber_skin,
+        load_nicknames, vtuber_filtergraph,
     )
 
     tmp_dir = Path(tempfile.mkdtemp(prefix="noveltrans-preview-"))
@@ -1630,8 +1631,11 @@ def _render_vtuber_preview(
         has_qr = qr_overlay is not None
         lay = VtuberLayout.of(width, height, has_qr=has_qr)
         build_vinyl(font_dir / VINYL_LABEL, vinyl_file, size=lay.vinyl_size)
-        messages = [ChatMessage(0.0, sample_chapter_title, system=True)] + [
-            ChatMessage(0.1 + 0.15 * i, line) for i, line in enumerate(_VTUBER_PREVIEW_LINES)]
+        messages = assign_nicknames(
+            [ChatMessage(0.0, sample_chapter_title, system=True)] + [
+                ChatMessage(0.1 + 0.15 * i, line)
+                for i, line in enumerate(_VTUBER_PREVIEW_LINES)],
+            load_nicknames(), seed=7)
         subs_file.write_text(
             build_vtuber_ass(messages, [(0.0, _PREVIEW_TOTAL, sample_chapter_title)],
                              novel_title, _PREVIEW_TOTAL, width=width, height=height,

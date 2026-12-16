@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import shutil
+from dataclasses import replace
 import subprocess
 from pathlib import Path
 
@@ -19,9 +20,12 @@ from noveltrans.tts.vtuber import (
     ChatMessage,
     VtuberLayout,
     ass_font,
+    assign_nicknames,
     build_vtuber_ass,
     chat_messages,
     layout_message,
+    load_nicknames,
+    name_colour,
 )
 
 ASSETS = Path(video.__file__).parent / "assets"
@@ -91,10 +95,50 @@ def test_ass_font_measures_smaller_than_the_line_height():
     assert ass_font(FONT, 40).size < 40
 
 
+def test_the_bundled_nicknames_are_100_distinct_names():
+    names = load_nicknames()
+    assert len(names) == 100 and len(set(names)) == 100
+    assert all(name and "{" not in name for name in names)
+
+
+def test_an_unreadable_nickname_list_falls_back_to_the_narrator(tmp_path):
+    assert load_nicknames(tmp_path / "missing.txt") == [CHAT_NAME]
+    (tmp_path / "n.txt").write_text("# only a comment\n\n", encoding="utf-8")
+    assert load_nicknames(tmp_path / "n.txt") == [CHAT_NAME]
+
+
+def test_nicknames_are_random_never_twice_in_a_row_and_repeatable():
+    msgs = [ChatMessage(float(i), f"Câu {i}.") for i in range(300)]
+    msgs.insert(5, ChatMessage(4.5, "Chương 2", system=True))
+    names = load_nicknames()
+    a = assign_nicknames(msgs, names, seed=1)
+    senders = [m.name for m in a if not m.system]
+    assert all(x != y for x, y in zip(senders, senders[1:]))
+    assert len(set(senders)) > 80  # spread over the list, not a handful
+    assert next(m for m in a if m.system).name == ""
+    assert [m.name for m in assign_nicknames(msgs, names, seed=1)] == [m.name for m in a]
+    assert [m.name for m in assign_nicknames(msgs, names, seed=2)] != [m.name for m in a]
+    assert assign_nicknames(msgs[:3], ["Một"], seed=0)[2].name == "Một"  # one name: repeats
+
+
+def test_a_sender_keeps_its_colour():
+    assert name_colour("sói_lạc_bầy") == name_colour("sói_lạc_bầy")
+    assert len({name_colour(n) for n in load_nicknames()}) > 5
+
+
+def test_the_chat_shows_each_sender_in_its_colour():
+    msg = ChatMessage(1.0, "Xin chào.", name="MèoMậpĐọcTruyện")
+    line = [ln for ln in _ass([msg]).splitlines() if ln.startswith("Dialogue: 1,")][0]
+    r, g, b = name_colour("MèoMậpĐọcTruyện")
+    assert f"\\c&H{b:02X}{g:02X}{r:02X}&\\b1}}MèoMậpĐọcTruyện" in line
+
+
 def test_chat_messages_put_the_chapter_line_before_its_first_sentence():
     segs = [MergeSegment(Path("a"), 10.0, "Chương 1"), MergeSegment(Path("b"), 5.0, "Chương 2")]
     cues = [Cue(0.0, 2.0, "Câu một."), Cue(10.0, 12.0, "Câu hai."), Cue(12.5, 13.0, "  ")]
     msgs = chat_messages(segs, cues)
+    assert all(m.name for m in msgs if not m.system)
+    msgs = [replace(m, name="") for m in msgs]
     assert [(m.start, m.text, m.system) for m in msgs] == [
         (0.0, "Chương 1", True), (0.0, "Câu một.", False),
         (10.0, "Chương 2", True), (10.0, "Câu hai.", False),
