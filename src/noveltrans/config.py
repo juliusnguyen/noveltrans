@@ -1115,6 +1115,17 @@ class AppConfig:
         self._s.setValue("video_burn_subtitles", bool(value))
 
     @property
+    def video_commentary(self) -> bool:
+        """Open each part with an AI-written intro and close it with the channel's
+        commentary (feature 140). On by default: without original commentary YouTube
+        flags narrated novels as reused content."""
+        return self._s.value("video_commentary", True, type=bool)
+
+    @video_commentary.setter
+    def video_commentary(self, value: bool) -> None:
+        self._s.setValue("video_commentary", bool(value))
+
+    @property
     def video_show_bars(self) -> bool:
         """Draw the audio-driven "sound bars" in the player.
 

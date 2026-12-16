@@ -109,7 +109,14 @@ def indexed_chapter_count(text: str) -> int:
     deleted" (it doesn't) without re-deriving the description — and counting the marker's
     own N is what keeps a *trimmed* index from looking like a shrunken one.
     """
-    listed = sum(1 for line in (text or "").splitlines() if _TIMESTAMP_LINE.match(line))
+    from noveltrans.tts.commentary import COMMENTARY_TITLES
+
+    listed = sum(
+        1 for line in (text or "").splitlines()
+        if _TIMESTAMP_LINE.match(line)
+        # the intro and the channel's commentary (feature 140) are not chapters
+        and line.split(" ", 1)[-1].strip() not in COMMENTARY_TITLES
+    )
     match = _DROPPED_COUNT.search(text or "")
     return listed + (int(match.group(1)) if match else 0)
 

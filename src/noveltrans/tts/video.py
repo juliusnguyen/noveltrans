@@ -896,8 +896,13 @@ def fit_video_description(
     total_chapters: int,
     credit: str = DEFAULT_VIDEO_CREDIT,
     max_chars: int | None = None,
+    overview: str = "",
+    has_commentary: bool = False,
 ) -> tuple[str, int]:
     """`(description, chapters dropped from the index)` — the capped primary builder.
+
+    `overview` (a sentence or two from the part's intro) and `has_commentary` add a short
+    "what this part is about / ends with the channel's commentary" block (feature 140).
 
     Same output as `build_video_description` (which is the plain-string wrapper over this),
     plus how many chapters had to be lopped off the index to fit YouTube's 5000-character
@@ -911,6 +916,7 @@ def fit_video_description(
                 original_author=original_author, vn_author=vn_author,
             ),
             f"Số chương: {total_chapters}",
+            *_commentary_lines(overview, has_commentary),
             "",
             "Mục lục chương:",
         ],
@@ -918,6 +924,17 @@ def fit_video_description(
         ["", f"Tạo bởi: {credit}"],
         max_chars=max_chars,
     )
+
+
+def _commentary_lines(overview: str, has_commentary: bool) -> list[str]:
+    lines = []
+    if (overview or "").strip():
+        lines += ["", f"Nội dung phần này: {overview.strip()}"]
+    if has_commentary:
+        lines += ([] if lines else [""]) + [
+            "Cuối video là phần bình luận của kênh về diễn biến và những điểm hay của truyện."
+        ]
+    return lines
 
 
 def description_header_lines(

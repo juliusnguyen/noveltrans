@@ -362,12 +362,13 @@ def name_colour(name: str) -> tuple[int, int, int]:
 def assign_nicknames(messages: list[ChatMessage], nicknames: list[str],
                      seed: int = 0) -> list[ChatMessage]:
     """Give every narration message a random sender, never the same twice in a row.
+    A message that already has a sender (the channel's own intro and commentary) keeps it.
 
     Seeded, so re-rendering the same part gives the same chat."""
     rng = random.Random(seed)
     out, last = [], None
     for m in messages:
-        if m.system:
+        if m.system or m.name:
             out.append(m)
             continue
         pool = [n for n in nicknames if n != last] or nicknames
@@ -411,14 +412,24 @@ def _message_text(msg: ChatMessage, lines: list[str], name: str) -> str:
 def chat_messages(segments, cues, nicknames: list[str] | None = None) -> list[ChatMessage]:
     """Chapter announcements at each chapter start plus one message per narration cue,
     each sent by a random nickname (`load_nicknames()` unless given). The draw is seeded
-    by the part's chapter titles, so the same part always gets the same chat."""
+    by the part's chapter titles, so the same part always gets the same chat. Cues inside
+    a segment with a `speaker` (the channel's intro and commentary) are sent by it."""
     out, t = [], 0.0
+    spans = []  # (start, end, speaker) of segments spoken by someone named
     for seg in segments:
         title = (getattr(seg, "title", "") or "").strip()
         if title:
             out.append(ChatMessage(t, title, system=True))
+        speaker = (getattr(seg, "speaker", "") or "").strip()
+        if speaker:
+            spans.append((t, t + float(seg.seconds), speaker))
         t += float(seg.seconds)
-    out.extend(ChatMessage(c.start, c.text) for c in cues if _clean(c.text))
+
+    def sender(start: float) -> str:
+        return next((who for a, b, who in spans if a <= start < b), "")
+
+    out.extend(ChatMessage(c.start, c.text, name=sender(c.start))
+               for c in cues if _clean(c.text))
     # stable: at the same instant the chapter line comes before its first sentence
     out.sort(key=lambda m: (m.start, not m.system))
     seed = zlib.crc32("\n".join(getattr(s, "title", "") or "" for s in segments).encode("utf-8"))

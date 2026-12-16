@@ -2986,10 +2986,20 @@ class VideoWorker(PausableWorker):
         tags: str = "",  # novel-level YouTube tags (comma-joined) written per part
         source_audio: bool = False,  # render the site's audio edition (059.07)
         qr_overlay=None,  # QrOverlay | None — donation QR card beside the logo
+        # feature 140: open each part with an AI-written intro and close it with the
+        # channel's commentary, voiced in the part's voice. Off by default here (the tab
+        # turns it on); `ai_params` are `_ai_engine_params()`, `tts_settings` the voice
+        # settings (precision, device, temperature, style, clean, gap, volume, speed).
+        commentary: bool = False,
+        ai_params: dict | None = None,
+        tts_settings: dict | None = None,
         parent=None,
     ):
         super().__init__(parent)
         self.qr_overlay = qr_overlay
+        self.commentary = commentary
+        self.ai_params = dict(ai_params or {})
+        self.tts_settings = dict(tts_settings or {})
         self.project_path = Path(project_path)
         self.voice = voice
         self.source_audio = source_audio
@@ -3171,67 +3181,87 @@ class VideoWorker(PausableWorker):
                 return
             total = len(windows)
             written = 0
+            # Plan every part first (paths, numbers, what to skip), so the intro and
+            # commentary of all of them can be prepared before the first long encode:
+            # an AI or TTS failure then shows within minutes, not hours into the run.
+            jobs = []
+            for i, window in enumerate(windows):
+                segments = [
+                    MergeSegment(
+                        path=self.project_path / c.audio_path,
+                        seconds=c.audio_seconds,
+                        title=chapter_marker_title(c),
+                    )
+                    for c in window.chapters
+                    if (self.project_path / c.audio_path).is_file()
+                ]
+                if not segments:
+                    continue
+                whole_novel = total == 1 and self.mode == "all"
+                name = video_part_name(
+                    slug, window.first_num, window.last_num,
+                    whole_novel=whole_novel, source_audio=self.source_audio,
+                )
+                # Each part goes in its own folder (video + sidecars) so it can be
+                # uploaded on its own; legacy flat renders still count for skip_existing.
+                out_path = project.video_dir / Path(name).stem / name
+                legacy_path = project.video_dir / name
+                # Same resolution `_part_output_path` uses in the tab — the EDITION as
+                # well as the layout: prefer the per-folder path, fall back to a
+                # pre-existing legacy flat file, or a part folder marked as having a
+                # chapter inserted (feature 104) that covers this window. If the two
+                # ever disagree, the tab shows one file and the worker writes another.
+                # This is the exact path the "Trạng thái" tick's sidecar sits beside, so
+                # a part manually marked "đã tạo" is skipped here too — not just file
+                # existence — even though no .mp4 has actually been rendered for it.
+                resolved = resolve_part_video(
+                    project.video_dir, slug, window.first_num, window.last_num,
+                    whole_novel=whole_novel, source_audio=self.source_audio,
+                )
+                if resolved != legacy_path:
+                    out_path = resolved  # a legacy flat part re-renders into a folder
+                if self.skip_existing and effective_created(resolved):
+                    self.progress.emit(i + 1, total, "")  # already made (or marked) — skip
+                    continue
+                # From the chapter range, not `i`: rendering one part on its own used
+                # to title it "Phần 1" while its file kept the real range. Precedence:
+                # an explicit `self.part_num` (a single range-mode re-render, whose
+                # caller already knows the true number — grid arithmetic can't derive
+                # it once a batch window is locked), then the locked-plan's own number
+                # (batch + skip_existing), then plain grid arithmetic for everything
+                # else (redo-all, or a genuinely custom range with no batch grid).
+                if whole_novel:
+                    part_num = None
+                elif self.part_num is not None:
+                    part_num = self.part_num
+                elif window.first_num in locked_part_numbers:
+                    part_num = locked_part_numbers[window.first_num]
+                else:
+                    part_num = effective_part_number(
+                        window.first_num,
+                        part_number(window.first_num, self.batch_size),
+                        part_offsets,
+                    )
+                jobs.append((i, window, segments, name, out_path, part_num))
+
+            commentary: dict = {}
+            if self.commentary and not self.source_audio and jobs:
+                try:
+                    commentary = self._prepare_commentary(project, jobs, novel_title, total)
+                except NovelTransError as exc:
+                    self.failed.emit(str(exc))
+                    return
+                if self._cancelled:
+                    jobs = []
+
             with font_dir_context() as font_dir:
-                for i, window in enumerate(windows):
+                for i, window, segments, name, out_path, part_num in jobs:
                     if self._checkpoint():
                         break
-                    segments = [
-                        MergeSegment(
-                            path=self.project_path / c.audio_path,
-                            seconds=c.audio_seconds,
-                            title=chapter_marker_title(c),
-                        )
-                        for c in window.chapters
-                        if (self.project_path / c.audio_path).is_file()
-                    ]
-                    if not segments:
-                        continue
-                    whole_novel = total == 1 and self.mode == "all"
-                    name = video_part_name(
-                        slug, window.first_num, window.last_num,
-                        whole_novel=whole_novel, source_audio=self.source_audio,
-                    )
-                    # Each part goes in its own folder (video + sidecars) so it can be
-                    # uploaded on its own; legacy flat renders still count for skip_existing.
-                    out_path = project.video_dir / Path(name).stem / name
-                    legacy_path = project.video_dir / name
-                    # Same resolution `_part_output_path` uses in the tab — the EDITION as
-                    # well as the layout: prefer the per-folder path, fall back to a
-                    # pre-existing legacy flat file, or a part folder marked as having a
-                    # chapter inserted (feature 104) that covers this window. If the two
-                    # ever disagree, the tab shows one file and the worker writes another.
-                    # This is the exact path the "Trạng thái" tick's sidecar sits beside, so
-                    # a part manually marked "đã tạo" is skipped here too — not just file
-                    # existence — even though no .mp4 has actually been rendered for it.
-                    resolved = resolve_part_video(
-                        project.video_dir, slug, window.first_num, window.last_num,
-                        whole_novel=whole_novel, source_audio=self.source_audio,
-                    )
-                    if resolved != legacy_path:
-                        out_path = resolved  # a legacy flat part re-renders into a folder
-                    if self.skip_existing and effective_created(resolved):
-                        self.progress.emit(i + 1, total, "")  # already made (or marked) — skip
-                        continue
                     self.progress.emit(i, total, name)
-                    # From the chapter range, not `i`: rendering one part on its own used
-                    # to title it "Phần 1" while its file kept the real range. Precedence:
-                    # an explicit `self.part_num` (a single range-mode re-render, whose
-                    # caller already knows the true number — grid arithmetic can't derive
-                    # it once a batch window is locked), then the locked-plan's own number
-                    # (batch + skip_existing), then plain grid arithmetic for everything
-                    # else (redo-all, or a genuinely custom range with no batch grid).
-                    if whole_novel:
-                        part_num = None
-                    elif self.part_num is not None:
-                        part_num = self.part_num
-                    elif window.first_num in locked_part_numbers:
-                        part_num = locked_part_numbers[window.first_num]
-                    else:
-                        part_num = effective_part_number(
-                            window.first_num,
-                            part_number(window.first_num, self.batch_size),
-                            part_offsets,
-                        )
+                    intro, outro = commentary.get(out_path, (None, None))
+                    if intro is not None and outro is not None:
+                        segments = [intro, *segments, outro]
                     try:
                         render_video(
                             segments, self.image_path, out_path, font_dir, novel_title,
@@ -3254,7 +3284,11 @@ class VideoWorker(PausableWorker):
                             project, out_path, novel_title, segments, part_num, font_dir,
                             _with_real_durations, build_upload_title,
                             fit_video_description, video_font, render_thumbnail,
+                            with_commentary=intro is not None,
                         )
+                        from noveltrans.tts.commentary import set_in_video
+
+                        set_in_video(out_path, intro is not None)
                         # The inserted chapters this render actually included are no
                         # longer missing from the video.
                         clear_rendered(out_path, {
@@ -3275,10 +3309,89 @@ class VideoWorker(PausableWorker):
         finally:
             project.close()
 
+    def _prepare_commentary(self, project, jobs, novel_title: str, total: int) -> dict:
+        """{out_path: (intro, outro)} for every planned part (feature 140): AI-written
+        scripts, voiced in the part's voice. Raises NovelTransError (a clear message) when
+        the AI engine or the voice cannot do it — a part without commentary is exactly
+        what YouTube flags, so it is not silently rendered without."""
+        from noveltrans.translators import get_translator
+        from noveltrans.tts import get_tts_engine
+        from noveltrans.tts.commentary_pipeline import (
+            CommentaryError,
+            make_narrator,
+            prepare_part_commentary,
+        )
+
+        params = dict(self.ai_params)
+        engine_name = params.pop("engine_name", "")
+        hint = ("— chọn engine AI (CLI Agent, Claude hoặc LM Studio) ở đầu tab Video, "
+                "hoặc bỏ chọn “Thêm giới thiệu & bình luận”.")
+        if not engine_name:
+            raise CommentaryError(f"Chưa chọn engine AI để viết lời giới thiệu và bình luận {hint}")
+        translator = get_translator(engine_name, **params)
+        if not translator.supports_completion:
+            raise CommentaryError(f"Engine AI này không viết được lời bình {hint}")
+
+        s = self.tts_settings
+        tts = None
+        narrate_fn = None
+
+        def narrate(script: str, wav: Path) -> float:
+            nonlocal tts, narrate_fn
+            if tts is None:  # loaded only when some audio actually has to be made
+                self.progress.emit(0, total, "🎙️ Đang tải giọng đọc…")
+                tts = get_tts_engine(
+                    "vieneu", voice=self.voice,
+                    temperature=(s.get("temperature") or None),  # 0.0 = the model default
+                    precision=s.get("precision", "int8"), style=s.get("style", ""),
+                    device=s.get("device", "cpu"),
+                )
+                tts.load()
+                notice = getattr(tts, "voice_notice", "")
+                if notice:
+                    self.progress.emit(0, total, notice)
+                narrate_fn = make_narrator(tts, s, lambda: self._cancelled)
+            return narrate_fn(script, wav)
+
+        audio_settings = {k: s.get(k) for k in (
+            "temperature", "precision", "style", "clean", "clean_extra_remove",
+            "gap_seconds", "volume", "speed")}
+        channel = self.credit or "Fox Novel"
+        out: dict = {}
+        try:
+            for i, window, _segments, name, out_path, part_num in jobs:
+                if self._checkpoint():
+                    break
+                label = f"Phần {part_num}" if part_num else "Toàn bộ"
+                chapters = [c for c in window.chapters
+                            if (self.project_path / c.audio_path).is_file()]
+                try:
+                    out[out_path] = prepare_part_commentary(
+                        project, chapters, out_path,
+                        novel_title=novel_title, channel=channel, part_num=part_num,
+                        voice=self.voice, audio_settings=audio_settings,
+                        complete=translator.complete, narrate=narrate,
+                        progress=lambda m, i=i, label=label: self.progress.emit(
+                            i, total, f"{label} — {m}"),
+                        cancelled=lambda: self._cancelled,
+                        engine_label=engine_name, model_label=params.get("model", ""),
+                    )
+                except CommentaryError as exc:
+                    if self._cancelled:
+                        break
+                    raise CommentaryError(
+                        f"Không tạo được phần giới thiệu/bình luận cho {label}: {exc} "
+                        "— kiểm tra engine AI, hoặc bỏ chọn “Thêm giới thiệu & bình luận” "
+                        "để render không có."
+                    ) from exc
+        finally:
+            tts = narrate_fn = None  # free the voice model (~330 MB) before the encodes
+        return out
+
     def _write_metadata(
         self, project, out_path, novel_title, segments, part_num, font_dir,
         with_real_durations, build_upload_title, fit_video_description,
-        video_font, render_thumbnail,
+        video_font, render_thumbnail, with_commentary: bool = False,
     ) -> None:
         """Write the title / description / tags / thumbnail sidecars next to `out_path`.
 
@@ -3297,6 +3410,12 @@ class VideoWorker(PausableWorker):
             return out_path.parent / (out_path.stem + ext)
 
         timed = with_real_durations(segments)
+        overview = ""
+        if with_commentary:
+            from noveltrans.tts.commentary import read_manifest
+
+            manifest = read_manifest(out_path)
+            overview = manifest.overview if manifest else ""
         title = build_upload_title(novel_title, part_num, self.title_order, self.layout)
         sidecar(".title.txt").write_text(title + "\n", encoding="utf-8")
 
@@ -3308,6 +3427,8 @@ class VideoWorker(PausableWorker):
             vn_author=project.meta.translated_author,
             total_chapters=project.counts()["total"],
             credit=self.credit or "Fox Novel",
+            overview=overview,
+            has_commentary=with_commentary,
         )
         # Richer than render_video's, and already capped to YouTube's 5000 characters —
         # `_dropped` (chapters lopped off the index to fit) is discarded here on purpose:

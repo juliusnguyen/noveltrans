@@ -242,6 +242,9 @@ class MergeSegment:
     path: Path
     seconds: float
     title: str
+    # Who is speaking, for the VTuber chat: "" = the narration (random viewer names);
+    # the channel's name on the intro/commentary segments (feature 140).
+    speaker: str = ""
 
 
 def build_chapter_metadata(segments: list[MergeSegment]) -> str:
