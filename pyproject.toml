@@ -29,7 +29,7 @@ dev = [
     "ruff>=0.4",
 ]
 tts = [
-    "vieneu>=3.4",  # VieNeu-TTS, torch-free ONNX runtime (~334 MB model on first run)
+    "vieneu>=3.8.7",  # VieNeu-TTS, torch-free ONNX runtime (~334 MB model on first run)
 ]
 tts-gpu = [
     # PyTorch+CUDA path for VieNeu-TTS v3 Turbo on NVIDIA GPUs (opt-in: multi-GB
@@ -45,7 +45,7 @@ tts-gpu = [
     # with `uv pip install torch --index-url https://download.pytorch.org/whl/cu128`
     # (or the matching build for your driver) to actually get GPU support. See the
     # "GPU (NVIDIA CUDA)" section in README.md.
-    "vieneu[cuda]>=3.6.1",
+    "vieneu[cuda]>=3.8.7",
 ]
 browser = [
     # Features that drive a real browser: medoctruyen's Discord auto-unlock, and
