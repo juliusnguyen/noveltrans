@@ -131,5 +131,5 @@ Keep exactly the same character, face, voluminous wavy hair, pose, wolf mask, fr
   - `avatar_mouth_closed.png`: miệng khép (ảnh gốc đã tách nền).
   - `avatar_mouth_half.png`: miệng nửa mở.
   - `avatar_mouth_open.png`: miệng mở.
-- Tạo lại bằng: `.venv/bin/python design/avatar/make_frames.py design/avatar/style-A-scholar-v6.png design/avatar`. Script tách nền xanh (chroma key + khử viền xanh) và vẽ miệng mở lên đường môi đã dò từ ảnh gốc; nếu đổi ảnh gốc thì phải dò lại `LINE` và `ERASE_BOX`.
+- Tạo lại bằng: `.venv/bin/python design/avatar/make_frames.py design/avatar/style-A-scholar-v6.png design/avatar`. Script tách nền xanh (chroma key + khử viền xanh) và vẽ miệng mở lên đường môi đã dò từ ảnh gốc (phần mở hẹp hơn đường cười, x 507–537, sâu 4 px và 8 px); nếu đổi ảnh gốc thì phải dò lại `LINE`, `ERASE_BOX` và `OPEN_LEFT`/`OPEN_RIGHT`.
 - Các ảnh thử khác giữ lại để tham khảo: `style-A-wolf-top.png` (A v2, áo dài), `style-B-wolf-halfmask.png` (B v1, mặt nạ nửa mặt).
