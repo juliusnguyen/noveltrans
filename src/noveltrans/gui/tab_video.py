@@ -355,6 +355,22 @@ class VideoTab(QWidget):
             lambda on: self._save_video_setting("video_burn_subtitles", on)
         )
 
+        from noveltrans.tts.video import VIDEO_LAYOUTS
+
+        self.video_layout = QComboBox()
+        for key, label in VIDEO_LAYOUTS.items():
+            self.video_layout.addItem(label, key)
+        self.video_layout.setToolTip(
+            "Máy phát nhạc: ảnh nền trong khung, đĩa than xoay, cột sóng nhạc.\n\n"
+            "VTuber: avatar đội mặt nạ sói kể chuyện, nhép miệng theo giọng đọc, gật đầu "
+            "hoặc liếc đi khi ngắt câu; lời đọc hiện thành tin nhắn trong khung chat kiểu "
+            "livestream. Ảnh nền được làm mờ phía sau. Render chậm hơn (avatar được vẽ "
+            "từng khung hình)."
+        )
+        lidx = self.video_layout.findData(self.config.video_layout)
+        self.video_layout.setCurrentIndex(lidx if lidx >= 0 else 0)
+        self.video_layout.currentIndexChanged.connect(self._on_video_layout_changed)
+
         self.show_bars_check = QCheckBox("Cột sóng nhạc")
         self.show_bars_check.setChecked(self.config.video_show_bars)
         self.show_bars_check.setToolTip(
@@ -403,6 +419,8 @@ class VideoTab(QWidget):
         row.addWidget(self.video_range_to)
         row.addWidget(self.video_batch_size)
         row.addWidget(self.video_batch_label)
+        row.addWidget(QLabel("Bố cục:"))
+        row.addWidget(self.video_layout)
         row.addWidget(QLabel("Chất lượng:"))
         row.addWidget(self.video_quality)
         row.addWidget(QLabel("Encode:"))
@@ -428,10 +446,11 @@ class VideoTab(QWidget):
         inner = QVBoxLayout()
         inner.addLayout(row)
         inner.addLayout(row2)
-        box = QGroupBox("Xuất video (trình phát nhạc: ảnh + cột sóng + tên chương)")
+        box = QGroupBox("Xuất video")
         box.setLayout(inner)
         self._on_video_mode_changed()  # set initial visibility
         self._update_bg_swatch()
+        self._sync_layout_controls()
         return box
 
     def _build_video_list_box(self) -> QGroupBox:
@@ -3031,6 +3050,7 @@ class VideoTab(QWidget):
             self.video_batch_size.setValue(int(values["video_batch_size"]))
             self.burn_subs_check.setChecked(bool(values["video_burn_subtitles"]))
             self.show_bars_check.setChecked(bool(values["video_show_bars"]))
+            self._set_combo(self.video_layout, values["video_layout"])
             self.video_image_edit.setText(values["video_image_path"])
             self.thumb_image_edit.setText(values["video_thumbnail_image"])
             self.tagline_edit.setText(values["video_tagline"])
@@ -3043,6 +3063,7 @@ class VideoTab(QWidget):
         # Outside the guard: these only read state, and the mode handler owns the
         # show/hide of the range and batch rows, which must reflect the novel just loaded.
         self._update_bg_swatch()
+        self._sync_layout_controls()
         if self._preview_title_scale_spin is not None:
             self._preview_title_scale_spin.blockSignals(True)
             self._preview_title_scale_spin.setValue(round(values["video_title_scale"] * 100))
@@ -3097,6 +3118,23 @@ class VideoTab(QWidget):
 
     def _on_video_quality_changed(self) -> None:
         self._save_video_setting("video_quality", self.video_quality.currentData())
+
+    def _on_video_layout_changed(self) -> None:
+        self._save_video_setting("video_layout", self.video_layout.currentData())
+        self._sync_layout_controls()
+        self._maybe_refresh_preview()
+
+    def _sync_layout_controls(self) -> None:
+        """Grey out the player-only options while the VTuber layout is chosen: it has no
+        sound bars or colour backdrop, and its chat always shows the narration."""
+        from noveltrans.tts.video import LAYOUT_VTUBER
+
+        player = self.video_layout.currentData() != LAYOUT_VTUBER
+        note = "" if player else "Không dùng cho bố cục VTuber."
+        for widget in (self.show_bars_check, self.burn_subs_check,
+                       self.bg_color_button, self.bg_reset_button):
+            widget.setEnabled(player)
+            widget.setStatusTip(note)
 
     def _on_video_encoder_changed(self) -> None:
         self._save_video_setting("video_encoder", self.video_encoder.currentData())
@@ -3946,6 +3984,7 @@ class VideoTab(QWidget):
             photo_focus=self._video_settings["video_photo_focus"],
             photo_zoom=self._video_settings["video_photo_zoom"],
             qr_overlay=self._qr_overlay(),
+            layout=self.video_layout.currentData(),
         )
         self._preview_worker.done.connect(self._on_preview_ready)
         self._preview_worker.failed.connect(self._on_preview_failed)
@@ -4135,9 +4174,12 @@ class VideoTab(QWidget):
         self.status_label.setText("")
         if self._preview_dialog is None:
             self._build_preview_dialog()
+        from noveltrans.tts.video import LAYOUT_VTUBER
+
         self._preview_label.set_frame(
             png_path, self._preview_image_path,
             self._video_settings["video_photo_focus"], self._video_settings["video_photo_zoom"],
+            pannable=self.video_layout.currentData() != LAYOUT_VTUBER,
         )
         self._preview_status.setText("")
         self._set_preview_controls_enabled(True)
@@ -4208,7 +4250,8 @@ class VideoTab(QWidget):
         n_chapters = sum(len(w.chapters) for w in pending)
         total_secs = sum(c.audio_seconds for w in pending for c in w.chapters)
         hours = total_secs / 3600
-        render_hours = hours / render_speed(preset, self.show_bars_check.isChecked())
+        render_hours = hours / render_speed(preset, self.show_bars_check.isChecked(),
+                                          self.video_layout.currentData())
         est = f"~{render_hours * 60:.0f} phút" if render_hours < 1 else f"~{render_hours:.1f} giờ"
         skip_note = f" (bỏ qua {existing} phần đã có)" if existing else ""
         answer = QMessageBox.question(
@@ -4274,7 +4317,8 @@ class VideoTab(QWidget):
         preset = video_preset(self.video_quality.currentData())
         total_secs = sum(c.audio_seconds for w in windows for c in w.chapters)
         hours = total_secs / 3600
-        render_hours = hours / render_speed(preset, self.show_bars_check.isChecked())
+        render_hours = hours / render_speed(preset, self.show_bars_check.isChecked(),
+                                          self.video_layout.currentData())
         est = f"~{render_hours * 60:.0f} phút" if render_hours < 1 else f"~{render_hours:.1f} giờ"
 
         # Re-rendering a part that is already on YouTube does NOT change the published
@@ -4367,7 +4411,8 @@ class VideoTab(QWidget):
         n_chapters = sum(len(w.chapters) for w in pending)
         total_secs = sum(c.audio_seconds for w in pending for c in w.chapters)
         hours = total_secs / 3600
-        render_hours = hours / render_speed(preset, self.show_bars_check.isChecked())
+        render_hours = hours / render_speed(preset, self.show_bars_check.isChecked(),
+                                          self.video_layout.currentData())
         est = f"~{render_hours * 60:.0f} phút" if render_hours < 1 else f"~{render_hours:.1f} giờ"
         skip_note = f" (bỏ qua {existing} phần đã có)" if existing else ""
         answer = QMessageBox.question(
@@ -4446,6 +4491,7 @@ class VideoTab(QWidget):
             title_order=self._video_settings["video_title_order"],
             burn_subtitles=self.burn_subs_check.isChecked(),
             show_bars=self.show_bars_check.isChecked(),
+            layout=self.video_layout.currentData(),
             title_scale=self._video_settings["video_title_scale"],
             bg_color=self.bg_color, skip_existing=skip_existing, part_num=part_num,
             photo_focus=self._video_settings["video_photo_focus"],

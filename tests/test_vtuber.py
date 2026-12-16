@@ -1,0 +1,344 @@
+"""The VTuber layout (138): the avatar driven by the audio, and the chat of subtitles."""
+
+from __future__ import annotations
+
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import numpy as np
+import pytest
+from PIL import Image
+
+from noveltrans.tts import avatar, video
+from noveltrans.tts.subtitles import Cue
+from noveltrans.tts.merge import MergeSegment
+from noveltrans.tts.vtuber import (
+    CHAT_NAME,
+    ChatMessage,
+    VtuberLayout,
+    ass_font,
+    build_vtuber_ass,
+    chat_messages,
+    layout_message,
+)
+
+ASSETS = Path(video.__file__).parent / "assets"
+FONT = ASSETS / "NotoSans-Regular.ttf"
+needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not installed")
+
+
+# -- layout -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("size", [(1920, 1080), (1280, 720)])
+@pytest.mark.parametrize("has_qr", [False, True])
+def test_layout_keeps_the_parts_apart_and_inside_the_frame(size, has_qr):
+    w, h = size
+    lay = VtuberLayout.of(w, h, has_qr=has_qr)
+    assert 0 <= lay.chat_x and lay.chat_x + lay.chat_w <= w
+    assert lay.chat_y + lay.chat_h <= h
+    # the avatar stands on the bottom edge, left of the chat
+    assert lay.avatar_y + lay.avatar_size == h
+    assert lay.avatar_x >= 0 and lay.avatar_x + lay.avatar_size <= lay.chat_x
+    # messages stay inside the panel, below its header
+    assert lay.chat_x < lay.msg_x0 < lay.msg_x1 < lay.chat_x + lay.chat_w
+    assert lay.chat_y + lay.header_h < lay.msg_top < lay.msg_bottom < lay.chat_y + lay.chat_h
+    # titles stop before the chat
+    assert lay.title_x + lay.title_w <= lay.chat_x
+    if has_qr:
+        assert lay.qr_w > 0 and lay.qr_y + lay.qr_h < h and lay.qr_x + lay.qr_w < lay.chat_x
+    else:
+        assert lay.qr_w == lay.qr_h == 0
+
+
+# -- chat text -----------------------------------------------------------------
+
+
+TEXT = ("Đêm ấy, trăng treo lơ lửng trên đỉnh núi, gió thổi qua rừng trúc nghe xào xạc, "
+        "chàng thiếu niên lặng lẽ lật từng trang sách cũ.")
+
+
+def test_layout_message_keeps_every_word_and_fits_the_width():
+    font = ass_font(FONT, 36)
+    lines = layout_message(ChatMessage(0, TEXT), font, 500)
+    assert " ".join(lines).split() == TEXT.split()
+    assert len(lines) > 1
+    name_w = font.getlength(CHAT_NAME + "  ") * 1.08
+    assert name_w + font.getlength(lines[0]) <= 500
+    assert all(font.getlength(line) <= 500 for line in lines[1:])
+
+
+def test_layout_message_cuts_a_very_long_cue():
+    font = ass_font(FONT, 36)
+    lines = layout_message(ChatMessage(0, TEXT * 10), font, 300)
+    assert len(lines) == 10 and lines[-1].endswith("…")
+
+
+def test_ass_font_measures_smaller_than_the_line_height():
+    # libass draws size N as a line N px tall, so the em is smaller than N
+    assert ass_font(FONT, 40).size < 40
+
+
+def test_chat_messages_put_the_chapter_line_before_its_first_sentence():
+    segs = [MergeSegment(Path("a"), 10.0, "Chương 1"), MergeSegment(Path("b"), 5.0, "Chương 2")]
+    cues = [Cue(0.0, 2.0, "Câu một."), Cue(10.0, 12.0, "Câu hai."), Cue(12.5, 13.0, "  ")]
+    msgs = chat_messages(segs, cues)
+    assert [(m.start, m.text, m.system) for m in msgs] == [
+        (0.0, "Chương 1", True), (0.0, "Câu một.", False),
+        (10.0, "Chương 2", True), (10.0, "Câu hai.", False),
+    ]
+
+
+def _chat_events(ass: str) -> list[tuple[float, float, int, int, str]]:
+    """(start, end, from_y, to_y, text) of every chat event."""
+    out = []
+    for line in ass.splitlines():
+        if not line.startswith("Dialogue: 1,"):
+            continue
+        parts = line.split(",", 9)
+        t0, t1 = (sum(float(x) * k for x, k in zip(p.split(":"), (3600, 60, 1)))
+                  for p in parts[1:3])
+        m = re.search(r"\\move\(\d+,(-?\d+),\d+,(-?\d+),", parts[9])
+        out.append((t0, t1, int(m.group(1)), int(m.group(2)), parts[9]))
+    return out
+
+
+def _ass(messages, total=60.0, **kw):
+    return build_vtuber_ass(messages, [(0.0, total, "Chương 1")], "Tên truyện", total,
+                            width=1920, height=1080, font_name="Noto Sans", font_file=FONT, **kw)
+
+
+def test_chat_pushes_older_messages_up_by_the_new_ones_height():
+    lay = VtuberLayout.of(1920, 1080)
+    msgs = [ChatMessage(1.0, "Câu ngắn."), ChatMessage(3.0, TEXT)]
+    ev = _chat_events(_ass(msgs))
+    first = [e for e in ev if e[0] == 1.0]
+    assert len(first) == 1
+    t0, t1, y_from, y_to, _ = first[0]
+    assert t1 == 3.0 and y_to == lay.msg_bottom - lay.chat_font_px  # one line, at the bottom
+    assert y_from > lay.msg_bottom  # slides in from below
+    second = sorted((e for e in ev if e[0] == 3.0), key=lambda e: e[3])
+    assert len(second) == 2
+    font = ass_font(FONT, lay.chat_font_px)
+    n_new = len(layout_message(msgs[1], font, lay.msg_x1 - lay.msg_x0))
+    old, new = second
+    assert new[3] == lay.msg_bottom - n_new * lay.chat_font_px
+    # the old one moves from where it was by exactly the new message's height plus the gap
+    assert old[2] == y_to and old[3] == y_to - n_new * lay.chat_font_px - lay.msg_gap
+    assert all("\\clip(" in e[4] for e in ev)
+
+
+def test_chat_drops_messages_that_scrolled_out_of_the_top():
+    lay = VtuberLayout.of(1920, 1080)
+    msgs = [ChatMessage(float(i), f"Tin nhắn số {i}.") for i in range(60)]
+    ev = _chat_events(_ass(msgs, total=70.0))
+    last = [e for e in ev if e[0] == 59.0]
+    per_msg = lay.chat_font_px + lay.msg_gap
+    fits = (lay.msg_bottom - lay.msg_top) // per_msg + 1
+    assert len(last) <= fits + 1
+    assert all(e[3] + lay.chat_font_px > lay.msg_top for e in last)
+    assert len(ev) < 60 * (fits + 2)
+
+
+def test_chat_text_cannot_inject_ass_overrides():
+    ass = _ass([ChatMessage(1.0, "Xin {\\b1} chào\nbạn")])
+    line = [line for line in ass.splitlines() if line.startswith("Dialogue: 1,")][0]
+    assert "{\\b1} chào" not in line and "(\\b1) chào bạn" in line
+
+
+# -- the avatar ----------------------------------------------------------------
+
+
+def _envelope(fps: int, pattern: list[tuple[float, float]]) -> np.ndarray:
+    """A loudness track from (seconds, level) runs, with a little syllable wobble."""
+    parts = []
+    for secs, level in pattern:
+        n = int(round(secs * fps))
+        wobble = 0.25 * np.abs(np.sin(np.arange(n) * 1.3)) if level else 0
+        parts.append(np.full(n, level, np.float32) * (0.75 + wobble))
+    return np.concatenate(parts).astype(np.float32)
+
+
+def test_performer_reacts_at_sentence_ends_only():
+    fps = 25
+    runs = [(0.5, 0), (3.0, 0.9), (0.5, 0), (3.0, 0.9), (0.1, 0), (2.0, 0.9), (5.0, 0)]
+    level = _envelope(fps, runs)
+    at = np.cumsum([int(round(s * fps)) for s, _ in runs])  # frame where each run ends
+    # the 0.5 s pauses and the final silence qualify; the 0.1 s breath does not
+    allowed = {int(at[1]), int(at[3]), int(at[5])}
+    for seed in range(12):
+        perf = avatar.AvatarPerformer(level, fps, seed=seed)
+        starts = sorted(perf.events)
+        assert set(starts) <= allowed
+        assert all(b - a >= perf.COOLDOWN * fps for a, b in zip(starts, starts[1:]))
+        # the long silence at the end is always a glance, never a nod
+        assert perf.events.get(int(at[5]), ("glance",))[0] == "glance"
+    assert any(avatar.AvatarPerformer(level, fps, seed=s).events for s in range(12))
+    poses = list(perf.poses())
+    assert len(poses) == level.size
+    assert poses[-1].mOpen < 0.02  # mouth shut in the closing silence
+    assert max(p.mOpen for p in poses[25:100]) > 0.5  # and open while speaking
+    assert not perf.talking[-1] and perf.talking[50]
+
+
+def test_motion_is_deterministic_for_a_seed():
+    level = _envelope(25, [(1, 0), (4, 0.8), (1, 0)])
+    a = [p.ay for p in avatar.AvatarPerformer(level, 25, seed=3).poses()]
+    b = [p.ay for p in avatar.AvatarPerformer(level, 25, seed=3).poses()]
+    assert a == b
+
+
+def test_renderer_draws_the_avatar_and_opens_the_mouth():
+    r = avatar.AvatarRenderer(256, cell=16)
+    rest = avatar.Pose()
+    closed = np.asarray(r.render(rest)).astype(int)
+    assert closed.shape == (256, 256, 4)
+    assert (closed[..., 3] > 0).mean() > 0.2  # the figure covers a good part of the box
+    rest.mOpen = 1.0
+    opened = np.asarray(r.render(rest)).astype(int)
+    changed = np.argwhere(np.abs(opened - closed).sum(-1) > 30)
+    assert changed.size
+    # only around the mouth (canvas ~470..560 x 400..460, at a quarter scale)
+    ys, xs = changed[:, 0], changed[:, 1]
+    assert ys.min() >= 95 and ys.max() <= 120 and xs.min() >= 110 and xs.max() <= 145
+
+
+def test_renderer_matches_the_exact_inverse_warp():
+    """The mesh renderer solves the warp only at grid vertices; it must stay close to the
+    per-pixel inverse warp of the reference rig (`design/avatar/rig.py`)."""
+    r = avatar.AvatarRenderer(1024)
+    m = avatar.Motion(seed=3)
+    for _ in range(60):
+        p = m.step(1 / 25, talking=True, mouth=0.0)
+    fast = np.asarray(r.render(p)).astype(np.float32) / 255
+
+    L = r.L
+    face = L["body"].copy()
+    avatar.over(face, L["forehead"])
+    patch, at = r._eyes(p)
+    face_img = avatar.to_image(face)
+    face_img.alpha_composite(patch, at)
+    face = avatar.premul(np.asarray(face_img))
+    gy, gx = np.mgrid[0:1024, 0:1024].astype(np.float32)
+    sx, sy = avatar.invert(avatar.body_fwd(p, r.depth), gx, gy)
+    exact = avatar.sample(face, sx, sy)
+    for name, (root, length, gain, depth) in avatar.HAIR_PARTS.items():
+        src = L["bangs"] if name == "bangs" else L[name]
+        hx, hy = avatar.invert(avatar.hair_fwd(p, name, root, length, gain, depth), gx, gy)
+        avatar.over(exact, avatar.sample(src, hx, hy))
+    fast_pm = fast[..., :3] * fast[..., 3:4]
+    diff = np.abs(fast_pm - exact[..., :3]).mean() * 255
+    assert diff < 1.0
+
+
+@needs_ffmpeg
+def test_speech_envelope_follows_the_audio(tmp_path):
+    wav = tmp_path / "tone.wav"
+    # 1 s of tone, 1 s of silence, 1 s of tone
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+         "sine=frequency=220:duration=3:sample_rate=24000",
+         "-af", "volume='if(between(t,1,2),0,0.5)':eval=frame", str(wav)], check=True)
+    level = avatar.speech_envelope(wav, 25)
+    assert abs(level.size - 75) <= 2
+    assert level[5:20].mean() > 0.8 and level[30:45].max() < 0.05 and level[55:70].mean() > 0.8
+
+
+# -- the render ----------------------------------------------------------------
+
+
+def test_vtuber_render_speed_is_capped_by_the_avatar():
+    high = video.video_preset("high")
+    assert video.render_speed(high, True, video.LAYOUT_VTUBER) < video.render_speed(high, True)
+    fast = video.video_preset("fast")
+    assert (video.render_speed(fast, True, video.LAYOUT_VTUBER)
+            > video.render_speed(high, True, video.LAYOUT_VTUBER))
+
+
+def test_config_layout_reads_unknown_values_as_the_default():
+    from noveltrans.config import AppConfig
+
+    cfg = AppConfig()
+    assert cfg.video_layout == video.LAYOUT_PLAYER
+    cfg.video_layout = video.LAYOUT_VTUBER
+    assert cfg.video_layout == video.LAYOUT_VTUBER
+    cfg.video_layout = "hologram"
+    assert cfg.video_layout == video.LAYOUT_PLAYER
+
+
+def test_layout_is_a_workflow_setting():
+    from noveltrans import video_settings
+
+    assert "video_layout" in video_settings.WORKFLOW_KEYS
+
+
+@needs_ffmpeg
+def test_run_ffmpeg_streams_a_feeder_into_stdin(tmp_path):
+    out = tmp_path / "out.png"
+
+    def feed(stdin):
+        stdin.write(bytes([255, 0, 0, 255]) * 16 * 16)
+
+    video._run_ffmpeg(
+        ["ffmpeg", "-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", "16x16", "-i", "pipe:0",
+         "-frames:v", "1", str(out)],
+        tmp_path / "err.txt", None, 1e18, "test", feed=feed)
+    assert Image.open(out).convert("RGB").getpixel((8, 8))[0] > 240
+
+
+@needs_ffmpeg
+def test_run_ffmpeg_reports_a_failing_feeder(tmp_path):
+    def feed(stdin):
+        raise RuntimeError("avatar exploded")
+
+    with pytest.raises(video.TtsError, match="avatar exploded"):
+        video._run_ffmpeg(
+            ["ffmpeg", "-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", "16x16",
+             "-i", "pipe:0", str(tmp_path / "out.mp4")],
+            tmp_path / "err.txt", None, 1e18, "test", feed=feed)
+
+
+@needs_ffmpeg
+def test_vtuber_preview_frame(tmp_path):
+    bg = tmp_path / "bg.png"
+    Image.new("RGB", (800, 600), (40, 90, 160)).save(bg)
+    out = tmp_path / "preview.png"
+    with video.font_dir_context() as fd:
+        video.render_preview_frame(bg, out, fd, "Tên truyện", "Chương 1: Mở đầu",
+                                   width=640, height=360, layout=video.LAYOUT_VTUBER)
+    img = Image.open(out).convert("RGB")
+    assert img.size == (640, 360)
+    lay = VtuberLayout.of(640, 360)
+    # the avatar is drawn over the backdrop: the face is skin-coloured, not the blue
+    cx = lay.avatar_x + lay.avatar_size // 2
+    cy = lay.avatar_y + int(lay.avatar_size * 0.4)
+    r, g, b = img.getpixel((cx, cy))
+    assert r > b
+
+
+@needs_ffmpeg
+def test_render_video_vtuber_end_to_end(tmp_path):
+    from noveltrans.tts.subtitles import write_cues
+
+    wav = tmp_path / "ch1.wav"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+         "sine=frequency=200:duration=3:sample_rate=24000",
+         "-af", "volume='if(between(t,1.4,1.8),0,0.6)':eval=frame", str(wav)], check=True)
+    write_cues(wav, [Cue(0.1, 1.4, "Câu thứ nhất."), Cue(1.8, 2.9, "Câu thứ hai.")],
+               seconds=3.0)
+    bg = tmp_path / "bg.png"
+    Image.new("RGB", (640, 360), (90, 60, 40)).save(bg)
+    out = tmp_path / "part.mp4"
+    with video.font_dir_context() as fd:
+        video.render_video([MergeSegment(wav, 3.0, "Chương 1")], bg, out, fd, "Tên truyện",
+                           width=640, height=360, fps=10, layout=video.LAYOUT_VTUBER)
+    probe = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0",
+         str(out)], capture_output=True, text=True, check=True).stdout.split()
+    assert sorted(probe) == ["audio", "video"]
+    assert out.with_suffix(".srt").read_text(encoding="utf-8").count("-->") == 2
+    assert out.with_suffix(".txt").is_file()
+    assert not list(tmp_path.glob("noveltrans-vtuber-*"))

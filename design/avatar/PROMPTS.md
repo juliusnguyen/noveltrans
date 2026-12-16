@@ -201,3 +201,12 @@ Theo kế hoạch tách lớp của skill `nano-banana-live2d` (tóc sau/tóc d�
   - Ngắt câu (hết mỗi phụ đề): ngẫu nhiên gật đầu (`nod` của runtime) hoặc liếc sang một bên trong lúc ngắt, đầu quay theo một phần (`Motion.glance`).
   - Phụ đề gắn vào video để kiểm tra khớp thời gian.
 - Tạo lại: `.venv/bin/python design/avatar/demo_talk.py design/avatar/rig design/avatar/demo_ngoc_huyen.mp4`
+
+## Bố cục video VTuber (trong app)
+
+- Code: `src/noveltrans/tts/avatar.py` (mô hình chuyển động, bộ dựng nhanh, điều khiển theo audio) và `src/noveltrans/tts/vtuber.py` (hình học bố cục, nền, khung chat ASS). Chọn ở tab Video, mục "Bố cục".
+- Layer của app nằm ở `src/noveltrans/tts/assets/avatar/`: mỗi layer được cắt gọn theo vùng có nội dung, kèm `layers.json` ghi vị trí trên khung 1024. Sau khi sửa layer trong `rig/`, đóng gói lại bằng:
+  `.venv/bin/python design/avatar/pack_avatar.py design/avatar/rig src/noveltrans/tts/assets/avatar`
+- Bộ dựng của app dùng lưới mesh của Pillow (giải nghịch đảo chỉ ở đỉnh lưới 16 px, Pillow nội suy trong ô), nhanh hơn khoảng 10 lần so với `rig.py` (giải từng điểm ảnh), sai khác trung bình dưới 1/255. Avatar được vẽ ở nửa tốc độ khung hình ("on twos") và stream thẳng vào ffmpeg dưới dạng RGBA.
+- `rig.py` dùng chung mô hình chuyển động với app (import từ `noveltrans.tts.avatar`), chỉ giữ bộ dựng chính xác để làm preview và kiểm tra.
+

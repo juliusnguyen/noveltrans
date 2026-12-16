@@ -1,0 +1,387 @@
+"""The VTuber video layout: the avatar narrating beside a livestream-style chat box.
+
+The alternative to the music-player layout (`player_skin.py`). Layers, back to front:
+
+  * the backdrop — the chosen photo filling the frame, blurred and dimmed like a room
+    behind a streamer, a "LIVE" badge top-left, the chat panel on the right (dark, rounded,
+    with its header), and the donation QR card bottom-left when set up. Baked once
+    (`build_vtuber_skin`), static;
+  * the avatar (`tts/avatar.py`), centred in the space left of the chat, standing on the
+    bottom edge. Rendered frame by frame in Python from the narration's loudness — mouth,
+    head bob, nods and glances at sentence ends — and piped to ffmpeg as raw RGBA;
+  * the ASS track (`build_vtuber_ass`): the novel and chapter titles top-left, and the chat.
+
+The chat is the narration subtitles pushed up: when a cue starts, it arrives at the bottom
+of the chat as a message from the narrator and the older messages slide up to make room;
+the oldest scroll out of the top. A new chapter arrives as a system line. libass advances
+lines by exactly the font size, so every message's height is known in advance and each
+interval between two arrivals is one event per visible message, moved by `\\move`.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from pathlib import Path
+
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
+
+from noveltrans.tts.player_skin import (
+    DEFAULT_PHOTO_FOCUS,
+    DEFAULT_PHOTO_ZOOM,
+    _cover_fit,
+    load_photo,
+)
+from noveltrans.tts.thumbnail import _wrap_title
+
+CHAT_NAME = "Người kể chuyện"  # who the narration messages come from
+CHAT_HEADER = "Trò chuyện trực tiếp"
+LIVE_TEXT = "LIVE"
+_LIVE_RED = (230, 38, 52)
+_PANEL = (16, 14, 26, 196)
+_NAME_RGB = (255, 196, 92)  # the narrator's name: warm amber
+_TEXT_RGB = (240, 238, 246)
+_SYSTEM_RGB = (170, 200, 255)  # chapter lines: soft blue
+_SCROLL_MS = 220  # how long the push-up takes
+_MAX_MSG_LINES = 10  # a very long cue is cut (with an ellipsis) at this many lines
+# libass renders the bold name from the regular TTF, a little wider than Pillow measures.
+_BOLD_SLACK = 1.08
+
+
+@dataclass(frozen=True)
+class VtuberLayout:
+    """Pixel geometry of the VTuber layout, proportional to the output size."""
+
+    width: int
+    height: int
+    margin: int
+    # chat panel
+    chat_x: int
+    chat_y: int
+    chat_w: int
+    chat_h: int
+    chat_radius: int
+    header_h: int
+    chat_pad: int
+    chat_font_px: int
+    # message area inside the panel (messages are clipped to it)
+    msg_x0: int
+    msg_x1: int
+    msg_top: int
+    msg_bottom: int
+    msg_gap: int
+    # avatar (square, bottom-aligned)
+    avatar_x: int
+    avatar_y: int
+    avatar_size: int
+    # LIVE badge and titles, top-left
+    badge_x: int
+    badge_y: int
+    badge_w: int
+    badge_h: int
+    title_x: int
+    novel_y: int
+    chapter_y: int
+    novel_font_px: int
+    chapter_font_px: int
+    title_w: int
+    # QR card, bottom-left
+    has_qr: bool
+    qr_x: int
+    qr_y: int
+    qr_w: int
+    qr_h: int
+
+    @classmethod
+    def of(cls, width: int, height: int, *, has_qr: bool = False) -> VtuberLayout:
+        m = round(height * 0.03)
+        chat_w = round(width * 0.30)
+        chat_x = width - m - chat_w
+        chat_y = m
+        chat_h = height - 2 * m
+        header_h = round(height * 0.068)
+        pad = round(height * 0.022)
+        avatar = round(height * 0.9)
+        left_w = chat_x  # the space left of the chat
+        badge_h = round(height * 0.044)
+        badge_w = round(badge_h * 2.1)
+        novel_px = round(height * 0.042)  # ASS sizes: line heights, the em is ~3/4 of it
+        chapter_px = round(height * 0.036)
+        qr_h = round(height * 0.2) if has_qr else 0
+        qr_w = round(qr_h * 251 / 300) if has_qr else 0  # the player card's proportions
+        return cls(
+            width=width, height=height, margin=m,
+            chat_x=chat_x, chat_y=chat_y, chat_w=chat_w, chat_h=chat_h,
+            chat_radius=round(height * 0.018), header_h=header_h, chat_pad=pad,
+            chat_font_px=max(12, round(height * 0.034)),
+            msg_x0=chat_x + pad, msg_x1=chat_x + chat_w - pad,
+            msg_top=chat_y + header_h + round(pad * 0.5),
+            msg_bottom=chat_y + chat_h - pad,
+            msg_gap=round(height * 0.012),
+            avatar_x=(left_w - avatar) // 2, avatar_y=height - avatar, avatar_size=avatar,
+            badge_x=m, badge_y=m, badge_w=badge_w, badge_h=badge_h,
+            title_x=m + badge_w + round(height * 0.012),
+            novel_y=m + (badge_h - novel_px) // 2,
+            chapter_y=m + badge_h + round(height * 0.012),
+            novel_font_px=novel_px, chapter_font_px=chapter_px,
+            title_w=chat_x - 2 * m - badge_w,
+            has_qr=has_qr,
+            qr_x=m if has_qr else 0, qr_y=height - m - qr_h if has_qr else 0,
+            qr_w=qr_w, qr_h=qr_h,
+        )
+
+
+# -- the static backdrop -------------------------------------------------------
+
+
+def _shadow(base: Image.Image, box, radius: int, blur: int, alpha: int) -> None:
+    """A soft dark shadow under a rounded box (x0, y0, x1, y1), composited in place."""
+    x0, y0, x1, y1 = box
+    pad = blur * 3
+    sh = Image.new("RGBA", (x1 - x0 + 2 * pad, y1 - y0 + 2 * pad), (0, 0, 0, 0))
+    ImageDraw.Draw(sh).rounded_rectangle((pad, pad, pad + x1 - x0, pad + y1 - y0),
+                                         radius=radius, fill=(0, 0, 0, alpha))
+    sh = sh.filter(ImageFilter.GaussianBlur(blur))
+    base.alpha_composite(sh, (x0 - pad, y0 - pad + round(blur * 0.4)))
+
+
+def build_vtuber_skin(
+    image_path: Path, out_path: Path, *, width: int, height: int, font_path: Path,
+    photo_focus=DEFAULT_PHOTO_FOCUS, photo_zoom: float = DEFAULT_PHOTO_ZOOM,
+    qr_card: Path | None = None,
+) -> Path:
+    """Bake the backdrop: blurred, dimmed photo; LIVE badge; chat panel; QR card."""
+    lay = VtuberLayout.of(width, height, has_qr=qr_card is not None)
+    photo = _cover_fit(load_photo(image_path), width, height, focus=photo_focus, zoom=photo_zoom)
+    photo = photo.filter(ImageFilter.GaussianBlur(max(1, round(height * 0.006))))
+    skin = Image.blend(photo, Image.new("RGB", (width, height), (10, 8, 18)), 0.38).convert("RGBA")
+
+    # chat panel, with a soft shadow, its header and a hairline under it
+    box = (lay.chat_x, lay.chat_y, lay.chat_x + lay.chat_w, lay.chat_y + lay.chat_h)
+    _shadow(skin, box, lay.chat_radius, round(height * 0.014), 120)
+    panel = Image.new("RGBA", skin.size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(panel)
+    d.rounded_rectangle(box, radius=lay.chat_radius, fill=_PANEL)
+    head_font = ImageFont.truetype(str(font_path), round(height * 0.024))
+    hy = lay.chat_y + (lay.header_h - round(height * 0.024)) // 2 - round(height * 0.004)
+    dot_r = round(height * 0.007)
+    dot_cy = lay.chat_y + lay.header_h // 2
+    d.ellipse((lay.msg_x0, dot_cy - dot_r, lay.msg_x0 + 2 * dot_r, dot_cy + dot_r),
+              fill=_LIVE_RED + (255,))
+    d.text((lay.msg_x0 + 3 * dot_r, hy), CHAT_HEADER, font=head_font, fill=(235, 232, 245, 255))
+    line_y = lay.chat_y + lay.header_h
+    d.line((lay.chat_x + 1, line_y, lay.chat_x + lay.chat_w - 2, line_y),
+           fill=(255, 255, 255, 40), width=max(1, round(height * 0.0014)))
+    skin.alpha_composite(panel)
+
+    # LIVE badge
+    d = ImageDraw.Draw(skin)
+    bx, by = lay.badge_x, lay.badge_y
+    d.rounded_rectangle((bx, by, bx + lay.badge_w, by + lay.badge_h),
+                        radius=round(lay.badge_h * 0.22), fill=_LIVE_RED + (255,))
+    badge_font = ImageFont.truetype(str(font_path), round(lay.badge_h * 0.55))
+    tw = badge_font.getlength(LIVE_TEXT)
+    asc, desc = badge_font.getmetrics()
+    d.text((bx + (lay.badge_w - tw) / 2, by + (lay.badge_h - asc - desc) / 2), LIVE_TEXT,
+           font=badge_font, fill=(255, 255, 255, 255))
+
+    if qr_card is not None:
+        card = Image.open(qr_card).convert("RGBA")
+        qbox = (lay.qr_x, lay.qr_y, lay.qr_x + lay.qr_w, lay.qr_y + lay.qr_h)
+        _shadow(skin, qbox, round(lay.qr_h * 0.08), round(height * 0.012), 110)
+        skin.alpha_composite(card, (lay.qr_x, lay.qr_y))
+
+    skin.convert("RGB").save(out_path)
+    return Path(out_path)
+
+
+# -- the chat and titles (ASS) -------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ChatMessage:
+    """One chat line: a narration cue (from the narrator) or a chapter announcement."""
+
+    start: float
+    text: str
+    system: bool = False
+
+
+def ass_font(font_file: Path, size: int):
+    """A Pillow font that measures text as libass draws it at ASS font size `size`.
+
+    libass treats the size as the line's height (ascent + descent), Pillow as the em, so
+    the same number draws ~25-40% smaller in libass depending on the font. Measuring at
+    the size libass really uses makes the chat wrap at the panel's edge."""
+    probe = ImageFont.truetype(str(font_file), 100)
+    asc, desc = probe.getmetrics()
+    return ImageFont.truetype(str(font_file), max(6, round(size * 100 / (asc + desc))))
+
+
+def _ass_time(t: float) -> str:
+    cs = max(0, int(round(t * 100)))
+    return f"{cs // 360000}:{cs // 6000 % 60:02d}:{cs // 100 % 60:02d}.{cs % 100:02d}"
+
+
+def _colour(rgb: tuple[int, int, int], alpha: int = 0) -> str:
+    r, g, b = rgb
+    return f"&H{alpha:02X}{b:02X}{g:02X}{r:02X}"
+
+
+def _clean(text: str) -> str:
+    """One line of plain text, safe inside an ASS event (no override braces, no breaks)."""
+    text = " ".join((text or "").replace("{", "(").replace("}", ")").split())
+    return text.rstrip("\\")
+
+
+def _ellipsise(font, text: str, max_width: float) -> str:
+    if font.getlength(text) <= max_width:
+        return text
+    while text and font.getlength(text + "…") > max_width:
+        text = text[:-1]
+    return text.rstrip() + "…"
+
+
+def layout_message(msg: ChatMessage, font, width: int, name: str = CHAT_NAME) -> list[str]:
+    """Wrap a message into chat lines (plain text; the first starts after the name).
+
+    Narration lines read "Name  text…"; the name takes room on the first line only, so
+    the text is wrapped as if the name were part of it and the name is cut off again.
+    """
+    text = _clean(msg.text)
+    if msg.system:
+        lines = _wrap_title(text, font, width) or [""]
+    else:
+        prefix = _clean(name) + "  "
+        # the name is drawn bold: measure it a little wider than the regular font says
+        pad_w = font.getlength(prefix) * _BOLD_SLACK
+        # a placeholder word as wide as the name stands in for it while wrapping
+        n = max(1, math.ceil(pad_w / max(1.0, font.getlength("M"))))
+        lines = _wrap_title("M" * n + " " + text, font, width) or [""]
+        lines[0] = lines[0][n:].lstrip()
+    if len(lines) > _MAX_MSG_LINES:
+        lines = lines[:_MAX_MSG_LINES]
+        lines[-1] = _ellipsise(font, lines[-1] + " …", width)
+    return lines
+
+
+def _message_text(msg: ChatMessage, lines: list[str], name: str) -> str:
+    body = "\\N".join(lines)
+    if msg.system:
+        return f"{{\\c{_colour(_SYSTEM_RGB)}\\i1}}{body}"
+    return (f"{{\\c{_colour(_NAME_RGB)}\\b1}}{_clean(name)}{{\\b0\\c{_colour(_TEXT_RGB)}}}"
+            f"  {body}")
+
+
+def chat_messages(segments, cues) -> list[ChatMessage]:
+    """Chapter announcements at each chapter start plus one message per narration cue."""
+    out, t = [], 0.0
+    for seg in segments:
+        title = (getattr(seg, "title", "") or "").strip()
+        if title:
+            out.append(ChatMessage(t, title, system=True))
+        t += float(seg.seconds)
+    out.extend(ChatMessage(c.start, c.text) for c in cues if _clean(c.text))
+    # stable: at the same instant the chapter line comes before its first sentence
+    return sorted(out, key=lambda m: (m.start, not m.system))
+
+
+def build_vtuber_ass(
+    messages: list[ChatMessage],
+    chapters: list[tuple[float, float, str]],
+    novel_title: str,
+    total: float,
+    *,
+    width: int,
+    height: int,
+    font_name: str,
+    font_file: Path,
+    has_qr: bool = False,
+    name: str = CHAT_NAME,
+) -> str:
+    """The ASS document: titles top-left and the scrolling chat.
+
+    `chapters` are (start, end, title) for the title line. Each message is visible from
+    its own start until it scrolls out of the top of the chat; in every interval between
+    two arrivals the visible ones are one event each, sliding up by the new message's
+    height (plus a gap) at the interval's start.
+    """
+    lay = VtuberLayout.of(width, height, has_qr=has_qr)
+    fs = lay.chat_font_px
+    font = ass_font(font_file, fs)
+    msg_w = lay.msg_x1 - lay.msg_x0
+    head = (
+        "[Script Info]\nScriptType: v4.00+\nWrapStyle: 2\nScaledBorderAndShadow: yes\n"
+        f"PlayResX: {width}\nPlayResY: {height}\n\n"
+        "[V4+ Styles]\n"
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, "
+        "BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, "
+        "BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+        # titles sit on translucent boxes (BorderStyle 3: the outline is the box padding)
+        f"Style: Novel,{font_name},{lay.novel_font_px},&H00FFFFFF,&H00FFFFFF,&H70100C18,"
+        f"&H70100C18,1,0,0,0,100,100,0,0,3,{round(height * 0.006)},0,7,0,0,0,1\n"
+        f"Style: Chapter,{font_name},{lay.chapter_font_px},&H00F0E8F6,&H00FFFFFF,&H80100C18,"
+        f"&H80100C18,0,0,0,0,100,100,0,0,3,{round(height * 0.006)},0,7,0,0,0,1\n"
+        f"Style: Chat,{font_name},{fs},{_colour(_TEXT_RGB)},&H00FFFFFF,&H00000000,"
+        f"&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1\n\n"
+        "[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+    )
+    events: list[str] = []
+    end_all = max(total, 0.01)
+
+    novel_font = ass_font(font_file, lay.novel_font_px)
+    chap_font = ass_font(font_file, lay.chapter_font_px)
+    novel = _ellipsise(novel_font, _clean(novel_title), lay.title_w * 0.92 / _BOLD_SLACK)
+    pad = round(height * 0.006)
+    if novel:
+        events.append(f"Dialogue: 0,{_ass_time(0)},{_ass_time(end_all)},Novel,,0,0,0,,"
+                      f"{{\\pos({lay.title_x + pad},{lay.novel_y})}}{novel}")
+    for start, end, title in chapters:
+        t = _ellipsise(chap_font, _clean(title), lay.title_w * 0.92)
+        if t and end > start:
+            events.append(f"Dialogue: 0,{_ass_time(start)},{_ass_time(end)},Chapter,,0,0,0,,"
+                          f"{{\\fad(300,300)\\pos({lay.badge_x + pad},{lay.chapter_y + pad})}}{t}")
+
+    clip = f"\\clip({lay.msg_x0 - 2},{lay.msg_top},{lay.msg_x1 + 2},{lay.msg_bottom})"
+    laid = [(m, layout_message(m, font, msg_w, name)) for m in messages]
+    heights = [len(lines) * fs for _m, lines in laid]
+    area = lay.msg_bottom - lay.msg_top
+    x = lay.msg_x0
+    scroll = _SCROLL_MS
+    for k, (msg, _lines) in enumerate(laid):
+        t0 = msg.start
+        t1 = laid[k + 1][0].start if k + 1 < len(laid) else end_all
+        if t1 <= t0:
+            continue  # superseded at the same instant: only the last one shows
+        top = lay.msg_bottom - heights[k]
+        j = k
+        while j >= 0 and top + heights[j] > lay.msg_top:
+            new_top = top
+            old_top = top + heights[k] + lay.msg_gap if j < k else lay.msg_bottom + lay.msg_gap
+            move = f"\\move({x},{old_top},{x},{new_top},0,{scroll})"
+            fade = "\\fad(150,0)" if j == k else ""
+            events.append(
+                f"Dialogue: 1,{_ass_time(t0)},{_ass_time(t1)},Chat,,0,0,0,,"
+                f"{{{move}{clip}{fade}}}{_message_text(laid[j][0], laid[j][1], name)}")
+            j -= 1
+            if j >= 0:
+                top -= heights[j] + lay.msg_gap
+        if area <= 0:
+            break
+    return head + "\n".join(events) + "\n"
+
+
+# -- the ffmpeg graph ----------------------------------------------------------
+
+
+def vtuber_filtergraph(width: int, height: int, subs_path: Path, font_dir: Path,
+                       has_qr: bool = False) -> str:
+    """Inputs: 0 = the skin (looped), 2 = the avatar (RGBA). Overlay, then burn the ASS."""
+    lay = VtuberLayout.of(width, height, has_qr=has_qr)
+    subs = str(subs_path).replace("\\", "/").replace(":", r"\:")
+    fonts = str(font_dir).replace("\\", "/").replace(":", r"\:")
+    return (
+        f"[0:v][2:v]overlay={lay.avatar_x}:{lay.avatar_y}:eof_action=repeat[s1];"
+        f"[s1]subtitles='{subs}':fontsdir='{fonts}'[v]"
+    )

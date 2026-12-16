@@ -6740,3 +6740,70 @@ class TestCopyVideoSettings:
         finally:
             reopened.close()
         tab.shutdown()
+
+
+class TestVideoLayoutOption:
+    """The "Bố cục" combo (138): the music player or the VTuber avatar with a chat."""
+
+    def _tab(self, tmp_path, library_dir, sample_meta, sample_refs):
+        project = NovelProject.create(library_dir, sample_meta, sample_refs)
+        for i in range(5):
+            project.save_audio(i, f"exports/audio/{i}.mp3", "V", 60.0)
+        path = project.path
+        project.close()
+        tab = VideoTab(_config(tmp_path))
+        tab.voice_combo.addItem("V", "V")
+        tab.voice_combo.setCurrentIndex(tab.voice_combo.findData("V"))
+        tab.video_mode.setCurrentIndex(tab.video_mode.findData("batch"))
+        tab.video_batch_size.setValue(2)
+        tab._on_project_selected(str(path))
+        return tab
+
+    def test_vtuber_greys_out_the_player_options_and_persists(
+        self, qapp, tmp_path, library_dir, sample_meta, sample_refs
+    ):
+        tab = self._tab(tmp_path, library_dir, sample_meta, sample_refs)
+        assert tab.video_layout.currentData() == "player"
+        assert tab.show_bars_check.isEnabled()
+        tab.video_layout.setCurrentIndex(tab.video_layout.findData("vtuber"))
+        for w in (tab.show_bars_check, tab.burn_subs_check, tab.bg_color_button):
+            assert not w.isEnabled()
+        assert tab.config.video_layout == "vtuber"
+        assert tab._video_settings["video_layout"] == "vtuber"
+        tab2 = VideoTab(tab.config)  # a new novel inherits the habit
+        assert tab2.video_layout.currentData() == "vtuber"
+        tab.shutdown()
+        tab2.shutdown()
+
+    def test_the_layout_reaches_the_render_worker(
+        self, qapp, tmp_path, library_dir, sample_meta, sample_refs, monkeypatch
+    ):
+        from noveltrans.gui import tab_video as tab_module
+
+        tab = self._tab(tmp_path, library_dir, sample_meta, sample_refs)
+        tab.video_layout.setCurrentIndex(tab.video_layout.findData("vtuber"))
+        tab.video_image_edit.setText(str(tmp_path / "bg.png"))
+        (tmp_path / "bg.png").write_bytes(b"x")
+        built = {}
+
+        class _Sig:
+            def connect(self, *_a):
+                pass
+
+        class _FakeWorker:
+            def __init__(self, *a, **kw):
+                built.update(kw)
+                self.progress = self.file_done = self.finished_ok = self.failed = _Sig()
+
+            def start(self):
+                pass
+
+            def isRunning(self):
+                return False
+
+        monkeypatch.setattr(tab_module, "VideoWorker", _FakeWorker)
+        monkeypatch.setattr(tab_module, "track_worker", lambda *_a: None)
+        tab._launch_video()
+        assert built["layout"] == "vtuber"
+        tab._video_worker = None
+        tab.shutdown()

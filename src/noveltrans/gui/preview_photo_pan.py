@@ -117,19 +117,23 @@ class PhotoPanLabel(QLabel):
         return self._rect is not None and self._source is not None
 
     def set_frame(self, png_path: str, image_path: str, focus, zoom,
-                  max_size=PREVIEW_MAX_SIZE) -> None:
-        """Show the rendered frame at `png_path`; `image_path` is the background it framed."""
+                  max_size=PREVIEW_MAX_SIZE, pannable: bool = True) -> None:
+        """Show the rendered frame at `png_path`; `image_path` is the background it framed.
+
+        `pannable=False` shows the frame without the drag-to-frame photo box — for a
+        layout that has no small photo (the VTuber layout fills the frame with it)."""
         frame = Image.open(png_path).convert("RGBA")
         shown = display_size(frame.size, max_size)
         self._base = frame.resize(shown, Image.Resampling.LANCZOS)
-        self._rect = photo_rect(frame.size, shown)
+        self._rect = photo_rect(frame.size, shown) if pannable else None
         self._focus = clamp_photo_focus(focus)
         self._zoom = clamp_photo_zoom(zoom)
         self._load_source(image_path)
         self.setFixedSize(*shown)  # label px == pixmap px, so mouse positions map 1:1
         self.setToolTip(
             "Kéo trên ảnh nhỏ để chọn phần ảnh hiện trong khung · lăn chuột để phóng to/thu nhỏ."
-            if self.can_pan else "Không đọc được ảnh nền nên không kéo chỉnh được khung ảnh."
+            if self.can_pan else
+            "" if not pannable else "Không đọc được ảnh nền nên không kéo chỉnh được khung ảnh."
         )
         self.setPixmap(_pil_to_pixmap(self._base))
 
