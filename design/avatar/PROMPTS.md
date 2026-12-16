@@ -127,9 +127,30 @@ Keep exactly the same character, face, voluminous wavy hair, pose, wolf mask, fr
 ## Kết quả đã chọn
 
 - Ảnh gốc: `style-A-scholar-v6.png` (A v6, Gemini, 2026-12-16).
-- Khung dùng cho lip-sync (RGBA 1024x1024, nền trong suốt, căn trùng từng pixel; chỉ vùng miệng khác nhau):
-  - `avatar_mouth_closed.png`: miệng khép (ảnh gốc đã tách nền).
-  - `avatar_mouth_half.png`: miệng nửa mở.
-  - `avatar_mouth_open.png`: miệng mở.
-- Tạo lại bằng: `.venv/bin/python design/avatar/make_frames.py design/avatar/style-A-scholar-v6.png design/avatar`. Script tách nền xanh (chroma key + khử viền xanh) và vẽ miệng mở lên đường môi đã dò từ ảnh gốc (phần mở hẹp hơn đường cười, x 507–537, sâu 4 px và 8 px); nếu đổi ảnh gốc thì phải dò lại `LINE`, `ERASE_BOX` và `OPEN_LEFT`/`OPEN_RIGHT`.
+- Các trạng thái mặt làm theo cách "edit-cut" của skill `nano-banana-live2d` trong repo tham khảo (EvoLinkAI/Awesome-Nano-Banana-3-usecases-library, `skills/nano-banana-live2d`), nhưng sửa ảnh bằng Gemini trên web thay vì EvoLink API:
+  1. `edit_cut.py crop` cắt vùng đầu (`FACE_BOX` 362,200–662,600, 3:4) và phóng 5 lần thành `edit/head_crop.png`.
+  2. Gửi ảnh crop lên Gemini, mỗi trạng thái một chat mới, yêu cầu *sửa toàn ảnh, chỉ đổi mắt hoặc miệng* (prompt bên dưới). Lưu kết quả vào `edit/`.
+  3. `edit_cut.py cut` thu ảnh sửa về kích thước gốc, tự khớp lệch (lần này lệch 0 px, sai khác trung bình 3–7/255), rồi lấy trọn ảnh sửa trong các elip quanh mắt hoặc miệng (viền mờ) và dán lại vào khung 1024x1024. Elip mắt nằm trong lòng kính để không dính gọng.
+  4. Gemini lỗi khi sửa "miệng hé", nên miệng hé lấy từ ảnh miệng mở: `--squash 0.5` ép dọc phần mở còn một nửa, giữ môi trên, kéo giãn phần da bên dưới.
+- Các file (RGBA 1024x1024, căn trùng từng pixel):
+  - `avatar_mouth_closed.png` / `avatar_mouth_half.png` / `avatar_mouth_open.png`: khung lip-sync, mắt mở.
+  - `avatar_eyes_closed.png`: lớp phủ mắt nhắm (chỉ vùng mắt có alpha), đặt lên bất kỳ khung miệng nào để chớp mắt.
+  - `edit/layer_*.png`: các lớp đã cắt; `edit/*_edit.png`: ảnh Gemini gốc.
+- Tạo lại:
+  ```
+  P=.venv/bin/python; M=design/avatar/style-A-scholar-v6.png; E=design/avatar/edit
+  $P design/avatar/edit_cut.py cut $M $E/mouth_open_edit.png $E/layer_mouth_open.png --region mouth
+  $P design/avatar/edit_cut.py cut $M $E/mouth_open_edit.png $E/layer_mouth_half.png --region mouth --squash 0.5
+  $P design/avatar/edit_cut.py cut $M $E/eyes_closed_edit.png $E/layer_eyes_closed.png --region eyes
+  $P design/avatar/make_frames.py $M $E design/avatar
+  ```
+
+### Prompt sửa miệng mở (gửi kèm `edit/head_crop.png`)
+
+> Edit this full image. Change ONLY the mouth: make her mouth open wide as if saying "ah" while talking, a small rounded open anime mouth with a dark-red interior and a hint of tongue, keeping the mouth centred at exactly the same position and roughly the same width as the current smile. STRICT PRESERVATION: everything else must stay pixel-identical: same canvas size, framing, scale and position; same eyes, glasses, nose, face outline, jawline, chin, hair, wolf mask, clothing, green background, colours, lineart and shading. Do not move, redraw or re-frame anything except the mouth. Output the full edited image at the same size.
+
+### Prompt sửa mắt nhắm (gửi kèm `edit/head_crop.png`)
+
+> Edit this full image. Change ONLY the eyes: close both eyes gently, as in a relaxed natural blink, drawn as soft downward-curved anime closed-eye lines with the eyelashes, the same eye width and at exactly the same position as the open eyes, with the surrounding skin filling where the irises were. STRICT PRESERVATION: everything else must stay pixel-identical: same canvas size, framing, scale and position; same round glasses (frames stay exactly where they are), eyebrows, nose, smiling mouth, face outline, hair, wolf mask, clothing, green background, colours, lineart and shading. Do not move, redraw or re-frame anything except the eyes. Output the full edited image at the same size.
+
 - Các ảnh thử khác giữ lại để tham khảo: `style-A-wolf-top.png` (A v2, áo dài), `style-B-wolf-halfmask.png` (B v1, mặt nạ nửa mặt).
