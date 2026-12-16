@@ -40,6 +40,16 @@ def _isolate_app_config(tmp_path_factory, monkeypatch):
     monkeypatch.setattr(AppConfig, "__init__", isolated_init)
 
 
+@pytest.fixture(autouse=True)
+def _isolate_custom_voices(tmp_path_factory, monkeypatch):
+    """Voice clones (feature 139) go to a temp folder, never ~/.noveltrans/voices."""
+    from noveltrans.tts import custom_voices
+
+    folder = tmp_path_factory.mktemp("voices")
+    monkeypatch.setattr(custom_voices, "voices_dir", lambda: folder)
+    return folder
+
+
 @pytest.fixture
 def sample_meta() -> NovelMeta:
     return NovelMeta(

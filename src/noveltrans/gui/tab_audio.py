@@ -99,6 +99,11 @@ class AudioTab(QWidget):
             "Xem toàn bộ giọng, nghe mẫu từng giọng bằng nút ▶ Nghe, rồi chọn."
         )
         self.voice_pick_button.clicked.connect(self._open_voice_picker)
+        self.voice_clone_button = QPushButton("🎙 Nhân bản giọng…")
+        self.voice_clone_button.setToolTip(
+            "Tạo giọng đọc mới từ 3–8 giây ghi âm giọng nói (VieNeu, chạy trên máy)."
+        )
+        self.voice_clone_button.clicked.connect(self._open_voice_clone)
 
         from noveltrans.tts.convert import ffmpeg_available
 
@@ -151,6 +156,7 @@ class AudioTab(QWidget):
         top_row.addWidget(QLabel("Giọng đọc:"))
         top_row.addWidget(self.voice_combo)
         top_row.addWidget(self.voice_pick_button)
+        top_row.addWidget(self.voice_clone_button)
         top_row.addWidget(QLabel("Định dạng:"))
         top_row.addWidget(self.format_combo)
 
@@ -380,6 +386,7 @@ class AudioTab(QWidget):
             self.generate_button.setEnabled(False)
             self.regenerate_button.setEnabled(False)
             self.preview_button.setEnabled(False)
+            self.voice_clone_button.setEnabled(False)
             # Show what the project already knows FIRST — the release list is stored, so
             # opening this view offline (or with the site down) still shows every volume
             # and which of them are on disk. The network call is only for a list we have
@@ -399,6 +406,7 @@ class AudioTab(QWidget):
             self.generate_button.setEnabled(not running)
             self.regenerate_button.setEnabled(not running)
             self.preview_button.setEnabled(True)
+            self.voice_clone_button.setEnabled(not running)
             self._update_status_line()
 
     def _load_audio_manifest(self) -> None:
@@ -572,12 +580,30 @@ class AudioTab(QWidget):
         ]
         if not voices:
             return
-        dialog = VoicePreviewDialog(voices, self.voice_combo.currentData() or "", parent=self)
-        if dialog.exec() != QDialog.DialogCode.Accepted or not dialog.selected_voice:
+        dialog = VoicePreviewDialog(
+            voices, self.voice_combo.currentData() or "", parent=self,
+            precision=self.config.tts_precision, device=self.config.tts_device,
+        )
+        accepted = dialog.exec() == QDialog.DialogCode.Accepted and dialog.selected_voice
+        if dialog.voices_changed:  # a clone was made, renamed or deleted
+            if accepted:
+                self.config.tts_voice = dialog.selected_voice
+            self._load_voices()
+            return
+        if not accepted:
             return
         index = self.voice_combo.findData(dialog.selected_voice)
         if index >= 0:
             self.voice_combo.setCurrentIndex(index)
+
+    def _open_voice_clone(self) -> None:
+        """Make a voice clone (feature 139); select it once made."""
+        from noveltrans.gui.voice_clone_dialog import VoiceCloneDialog
+
+        dialog = VoiceCloneDialog(self.config.tts_precision, self.config.tts_device, parent=self)
+        if dialog.exec() == QDialog.DialogCode.Accepted and dialog.created_voice_id:
+            self.config.tts_voice = dialog.created_voice_id
+            self._load_voices()
 
     def _on_voices_listed(self, voices: list) -> None:
         saved = self.config.tts_voice
@@ -624,6 +650,7 @@ class AudioTab(QWidget):
 
         self.generate_button.setEnabled(False)
         self.regenerate_button.setEnabled(False)
+        self.voice_clone_button.setEnabled(False)
         self.cancel_button.setEnabled(True)
         self.picker.setEnabled(False)
         self.progress.setMaximum(max(total, 1))
@@ -714,6 +741,7 @@ class AudioTab(QWidget):
 
         self.generate_button.setEnabled(False)
         self.regenerate_button.setEnabled(False)
+        self.voice_clone_button.setEnabled(False)
         self.download_audio_button.setEnabled(False)
         self.cancel_button.setEnabled(True)
         self.picker.setEnabled(False)
@@ -1099,6 +1127,7 @@ class AudioTab(QWidget):
         chapters_view = not self._in_source_view()
         self.generate_button.setEnabled(chapters_view)
         self.regenerate_button.setEnabled(chapters_view)
+        self.voice_clone_button.setEnabled(chapters_view)
         self.download_audio_button.setEnabled(True)
         self.cancel_button.setEnabled(False)
         self.picker.setEnabled(True)

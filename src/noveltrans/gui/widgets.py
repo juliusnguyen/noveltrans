@@ -680,8 +680,13 @@ def audio_source_label(voice: str, pretty: dict[str, str] | None = None) -> str:
     """
     from noveltrans.scrapers import ADAPTERS
 
+    from noveltrans.tts import custom_voices
+
     if any(cls.name == voice and hasattr(cls, "fetch_audio_url") for cls in ADAPTERS):
         return f"{voice} (tải từ trang)"
+    if custom_voices.is_clone_id(voice):  # a voice clone: its name, or that it was deleted
+        clone = custom_voices.get_custom_voice(voice)
+        return clone.label if clone else "🎙 (giọng nhân bản đã xoá)"
     return (pretty or {}).get(voice, voice)
 
 
