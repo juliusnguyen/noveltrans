@@ -13,6 +13,14 @@ from noveltrans.gui.workspace import Workspace
 from noveltrans.storage import NovelProject
 from noveltrans.storage.state import AppState
 
+@pytest.fixture(autouse=True)
+def _player_layout(monkeypatch):
+    """These tests cover the music-player layout; the app now defaults to VTuber."""
+    from noveltrans.tts import video
+
+    monkeypatch.setattr(video, "DEFAULT_VIDEO_LAYOUT", video.LAYOUT_PLAYER)
+
+
 
 def _config(tmp_path):
     config = AppConfig()

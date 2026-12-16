@@ -41,6 +41,14 @@ _AUDIO_EXTS = {".mp3", ".m4b"}
 # the "part_first" order, "Phần {N} - {name}".
 _PART_TITLE_RE = re.compile(r"^(?P<name>.*?)\s+-\s+(?P<part>Phần\s+\d+)$")
 _PART_FIRST_TITLE_RE = re.compile(r"^(?P<part>Phần\s+\d+)\s+-\s+(?P<name>.*)$")
+# A leading stream tag such as "【READING】" (VTuber-layout videos): kept as it is.
+_TAG_RE = re.compile(r"^(?P<tag>【[^】]*】)\s*")
+
+
+def _split_tag(title: str) -> tuple[str, str]:
+    """(leading 【…】 tag or "", the rest of the title)."""
+    match = _TAG_RE.match(title)
+    return (match.group("tag"), title[match.end():]) if match else ("", title)
 
 
 @dataclass(frozen=True)
@@ -174,6 +182,7 @@ def _recognise(current: str, known: set[str]) -> tuple[str | None, bool]:
     The one place the "is it ours?" question is answered, so `retitle` and
     `is_generated_title` cannot drift apart on it.
     """
+    current = _split_tag(current)[1]
     for regex in (_PART_TITLE_RE, _PART_FIRST_TITLE_RE):
         match = regex.match(current)
         if match and match.group("name").strip() in known:
@@ -226,13 +235,14 @@ def retitle(current: str, new_name: str, known_names, order: str = "name_first")
         fresh = new_name
     else:
         fresh = f"{part} - {new_name}" if order == "part_first" else f"{new_name} - {part}"
+    fresh = _split_tag(current)[0] + fresh  # a 【READING】 tag stays
     return "" if fresh == current else fresh
 
 
 def title_name(current: str) -> str:
     """The novel-name half of a generated part title, or the whole string if it has no
     "Phần N" half. Answers "does this title already carry the current name?"."""
-    current = (current or "").strip()
+    current = _split_tag((current or "").strip())[1]
     for regex in (_PART_TITLE_RE, _PART_FIRST_TITLE_RE):
         match = regex.match(current)
         if match:

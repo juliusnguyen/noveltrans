@@ -3297,7 +3297,7 @@ class VideoWorker(PausableWorker):
             return out_path.parent / (out_path.stem + ext)
 
         timed = with_real_durations(segments)
-        title = build_upload_title(novel_title, part_num, self.title_order)
+        title = build_upload_title(novel_title, part_num, self.title_order, self.layout)
         sidecar(".title.txt").write_text(title + "\n", encoding="utf-8")
 
         desc, _dropped = fit_video_description(

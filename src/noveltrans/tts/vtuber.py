@@ -57,6 +57,10 @@ _SCROLL_MS = 220  # how long the push-up takes
 _MAX_MSG_LINES = 10  # a very long cue is cut (with an ellipsis) at this many lines
 # libass renders the bold name from the regular TTF, a little wider than Pillow measures.
 _BOLD_SLACK = 1.08
+# libass draws the titles ~12% narrower than Pillow measures them (measured at 1080p)
+_TITLE_NARROW = 0.88
+# Before the novel's name, on screen and in the YouTube title, as streamers tag a stream.
+READING_TAG = "【READING】"
 
 
 @dataclass(frozen=True)
@@ -262,6 +266,49 @@ def _clean(text: str) -> str:
     return text.rstrip("\\")
 
 
+def wrap_title(font, text: str, max_width: float, max_lines: int = 2,
+               indent: float = 0.0) -> list[str]:
+    """`text` word-wrapped to `max_width`, at most `max_lines` lines (the first one
+    `indent` px shorter); the last line ends in "…" when the rest does not fit. A word
+    longer than a line is cut with "…"."""
+    lines: list[str] = []
+    words = text.split()
+    while words and len(lines) < max_lines:
+        room = max_width - (indent if not lines else 0.0)
+        line = words.pop(0)
+        while words and font.getlength(line + " " + words[0]) <= room:
+            line += " " + words.pop(0)
+        if len(lines) == max_lines - 1 and words:
+            line = line + " " + " ".join(words)
+            words = []
+        lines.append(_ellipsise(font, line, room))
+    return lines
+
+
+def _reading_tag(font, px: int) -> tuple[str, float]:
+    """(ASS text, width px) of the 【READING】 tag. The bundled fonts have no 【】, so the
+    brackets are drawn as vector shapes (\\p1) around the bold word, sized to the line."""
+    h = px * 0.80  # bracket height: about cap height + descender
+    w = px * 0.24
+    t = h * 0.16  # flange thickness at the ends
+
+    def bracket(left: bool) -> str:
+        # outer edge straight, inner edge bulging in, thick flat flanges at top and bottom
+        pts = [(0, 0), (w, 0), (w, t), (w * 0.45, h * 0.30), (w * 0.45, h * 0.70), (w, h - t),
+               (w, h), (0, h)]
+        if not left:
+            pts = [(w - x, y) for x, y in pts]
+        path = "m {} {} ".format(*map(round, pts[0])) + "l " + " ".join(
+            f"{round(x)} {round(y)}" for x, y in pts[1:])
+        return "{\\p1}" + path + "{\\p0}"
+
+    word = "READING"
+    gap = "{\\fscx40} {\\fscx100}"
+    text = bracket(True) + gap + word + gap + bracket(False) + " "
+    width = 2 * w + font.getlength(word) + font.getlength(" ") * 1.8
+    return text, width
+
+
 def _ellipsise(font, text: str, max_width: float) -> str:
     if font.getlength(text) <= max_width:
         return text
@@ -402,16 +449,34 @@ def build_vtuber_ass(
 
     novel_font = ass_font(font_file, lay.novel_font_px)
     chap_font = ass_font(font_file, lay.chapter_font_px)
-    novel = _ellipsise(novel_font, _clean(novel_title), lay.title_w * 0.92 / _BOLD_SLACK)
+    # the novel's name beside the LIVE badge, wrapped onto a second line when it is long;
+    # the chapter title moves down below it
+    tag, tag_w = _reading_tag(novel_font, lay.novel_font_px)
+    novel = wrap_title(novel_font, _clean(novel_title), lay.title_w * 0.92 / _TITLE_NARROW,
+                       indent=tag_w)
     pad = round(height * 0.006)
+    line_h = lay.novel_font_px
     if novel:
+        # One translucent backing for all of it (drawn, since libass would give every
+        # styled run and the vector brackets boxes of their own, darker where they overlap)
+        x0 = lay.title_x
+        rects = []
+        for i, line in enumerate(novel):
+            w = (novel_font.getlength(line) + (tag_w if i == 0 else 0)) * _TITLE_NARROW
+            y0 = lay.novel_y - pad + i * line_h
+            rects.append((x0, y0, round(x0 + w + 2 * pad), y0 + line_h + 2 * pad))
+        path = " ".join(f"m {a} {b} l {c} {b} {c} {d} {a} {d}" for a, b, c, d in rects)
         events.append(f"Dialogue: 0,{_ass_time(0)},{_ass_time(end_all)},Novel,,0,0,0,,"
-                      f"{{\\pos({lay.title_x + pad},{lay.novel_y})}}{novel}")
+                      f"{{\\pos(0,0)\\an7\\bord0\\shad0\\1c&H100C18&\\1a&H70&\\p1}}{path}")
+        events.append(f"Dialogue: 0,{_ass_time(0)},{_ass_time(end_all)},Novel,,0,0,0,,"
+                      f"{{\\pos({lay.title_x + pad},{lay.novel_y})\\3a&HFF&}}{tag}"
+                      + "\\N".join(novel))
+    chapter_y = lay.chapter_y + (len(novel) - 1) * line_h if novel else lay.chapter_y
     for start, end, title in chapters:
         t = _ellipsise(chap_font, _clean(title), lay.title_w * 0.92)
         if t and end > start:
             events.append(f"Dialogue: 0,{_ass_time(start)},{_ass_time(end)},Chapter,,0,0,0,,"
-                          f"{{\\fad(300,300)\\pos({lay.badge_x + pad},{lay.chapter_y + pad})}}{t}")
+                          f"{{\\fad(300,300)\\pos({lay.badge_x + pad},{chapter_y + pad})}}{t}")
 
     clip = f"\\clip({lay.msg_x0 - 2},{lay.msg_top},{lay.msg_x1 + 2},{lay.msg_bottom})"
     laid = [(m, layout_message(m, font, msg_w, name)) for m in messages]

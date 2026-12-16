@@ -6,6 +6,7 @@ import re
 import shutil
 from dataclasses import replace
 import subprocess
+from importlib import resources
 from pathlib import Path
 
 import numpy as np
@@ -319,11 +320,11 @@ def test_config_layout_reads_unknown_values_as_the_default():
     from noveltrans.config import AppConfig
 
     cfg = AppConfig()
+    assert cfg.video_layout == video.LAYOUT_VTUBER  # the default
+    cfg.video_layout = video.LAYOUT_PLAYER
     assert cfg.video_layout == video.LAYOUT_PLAYER
-    cfg.video_layout = video.LAYOUT_VTUBER
-    assert cfg.video_layout == video.LAYOUT_VTUBER
     cfg.video_layout = "hologram"
-    assert cfg.video_layout == video.LAYOUT_PLAYER
+    assert cfg.video_layout == video.LAYOUT_VTUBER
 
 
 def test_layout_is_a_workflow_setting():
@@ -505,3 +506,60 @@ def test_emote_bubbles(expr):
     # the symbol is coloured (not only white bubble and dark outline)
     rgb = a[a[..., 3] > 250][:, :3].astype(int)
     assert (rgb.max(1) - rgb.min(1) > 80).any()
+
+
+# -- title: wrapping, 【READING】, default layout ------------------------------
+
+
+def _font(px=45):
+    from noveltrans.tts.vtuber import ass_font
+    return ass_font(Path(str(resources.files("noveltrans.tts") / "assets" / "NotoSans-Regular.ttf")), px)
+
+
+def test_wrap_title_fits_two_lines_and_ellipsises_the_rest():
+    from noveltrans.tts.vtuber import wrap_title
+    f = _font()
+    long = "Ta Là Phản Diện Sao? Nhưng Nữ Chính Đều Là Ái Phi Của Ta, " * 4
+    lines = wrap_title(f, long, 600, indent=150)
+    assert len(lines) == 2 and lines[1].endswith("…")
+    assert f.getlength(lines[0]) <= 450 and f.getlength(lines[1]) <= 600
+    assert wrap_title(f, "Toàn Chức Pháp Sư", 600) == ["Toàn Chức Pháp Sư"]
+    assert wrap_title(f, "", 600) == []
+
+
+def test_vtuber_ass_wraps_a_long_novel_title_and_moves_the_chapter_down():
+    from noveltrans.tts.vtuber import VtuberLayout, build_vtuber_ass
+    font_file = Path(str(resources.files("noveltrans.tts") / "assets" / "NotoSans-Regular.ttf"))
+
+    def ass(title):
+        return build_vtuber_ass([], [(0.0, 5.0, "Chương 1")], title, 5.0, width=1920, height=1080,
+                                font_name="Noto Sans", font_file=font_file, has_qr=False)
+
+    lay = VtuberLayout.of(1920, 1080)
+    short, long = ass("Toàn Chức Pháp Sư"), ass("Ta Là Phản Diện Sao? Nhưng Nữ Chính Đều Là "
+                                                 "Ái Phi Của Ta, Hệ Thống Bắt Ta Phải Cưới Hết")
+    assert "READING" in short and "\\p1" in short  # drawn 【】 brackets
+    assert "\\N" not in short and long.count("\\N") == 1
+    assert f",{lay.chapter_y + round(1080 * 0.006)})" in short
+    assert f",{lay.chapter_y + lay.novel_font_px + round(1080 * 0.006)})" in long
+
+
+def test_upload_title_gets_the_reading_tag_for_vtuber_videos():
+    from noveltrans.tts.video import LAYOUT_VTUBER, build_upload_title
+    assert build_upload_title("Truyện A", 3, "name_first") == "Truyện A - Phần 3"
+    assert build_upload_title("Truyện A", 3, "name_first", LAYOUT_VTUBER) == "【READING】Truyện A - Phần 3"
+    assert build_upload_title("Truyện A", 3, "part_first", LAYOUT_VTUBER) == "【READING】Phần 3 - Truyện A"
+    assert build_upload_title("Truyện A", None, layout=LAYOUT_VTUBER) == "【READING】Truyện A"
+
+
+def test_renaming_keeps_the_reading_tag():
+    from noveltrans.rename import is_generated_title, retitle, title_name
+    assert retitle("【READING】Cũ - Phần 2", "Mới", ["Cũ"]) == "【READING】Mới - Phần 2"
+    assert retitle("【READING】Cũ", "Mới", ["Cũ"]) == "【READING】Mới"
+    assert is_generated_title("【READING】Cũ - Phần 2", "Mới", ["Cũ"])
+    assert title_name("【READING】Cũ - Phần 2") == "Cũ"
+
+
+def test_vtuber_is_the_default_layout():
+    from noveltrans.tts.video import DEFAULT_VIDEO_LAYOUT, LAYOUT_VTUBER
+    assert DEFAULT_VIDEO_LAYOUT == LAYOUT_VTUBER

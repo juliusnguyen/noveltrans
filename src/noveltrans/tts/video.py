@@ -108,7 +108,7 @@ VIDEO_LAYOUTS: dict[str, str] = {
     LAYOUT_PLAYER: "Máy phát nhạc",
     LAYOUT_VTUBER: "VTuber (avatar + khung chat)",
 }
-DEFAULT_VIDEO_LAYOUT = LAYOUT_PLAYER
+DEFAULT_VIDEO_LAYOUT = LAYOUT_VTUBER
 # The VTuber layout's avatar is drawn in Python, frame by frame, alongside the encode; it
 # is the bottleneck. Measured on Apple Silicon at 1080p (avatar at half the frame rate).
 _VTUBER_SPEED = 2.5
@@ -853,22 +853,27 @@ DEFAULT_TITLE_ORDER = "part_first"  # "Phần N - {tên}" (117)
 
 
 def build_upload_title(
-    vn_title: str, part_num: int | None, order: str = DEFAULT_TITLE_ORDER
+    vn_title: str, part_num: int | None, order: str = DEFAULT_TITLE_ORDER,
+    layout: str = LAYOUT_PLAYER,
 ) -> str:
     """The video title: `{vn_title} - Phần {N}`, or `Phần {N} - {vn_title}` when `order` is
-    "part_first"; just `vn_title` for a whole-novel video.
+    "part_first"; just `vn_title` for a whole-novel video. A VTuber-layout video starts
+    with the stream tag, `【READING】{title}` (`vtuber.READING_TAG`).
 
     `part_num is None` means the single video covers the whole novel (no part split), so
     there is no "Phần N" to place. An unrecognised `order` reads as the default.
     """
+    from noveltrans.tts.vtuber import READING_TAG
+
     vn_title = (vn_title or "").strip()
+    tag = READING_TAG if layout == LAYOUT_VTUBER else ""
     if part_num is None:
-        return vn_title
+        return f"{tag}{vn_title}"
     if order not in TITLE_ORDERS:
         order = DEFAULT_TITLE_ORDER
     if order == "part_first":
-        return f"Phần {part_num} - {vn_title}"
-    return f"{vn_title} - Phần {part_num}"
+        return f"{tag}Phần {part_num} - {vn_title}"
+    return f"{tag}{vn_title} - Phần {part_num}"
 
 
 def _chapter_timestamp_lines(segments: list[MergeSegment]) -> list[str]:
@@ -1370,7 +1375,7 @@ def render_video(
     photo_focus: tuple[float, float] = DEFAULT_PHOTO_FOCUS,
     photo_zoom: float = DEFAULT_PHOTO_ZOOM,
     qr_overlay: QrOverlay | None = None,
-    layout: str = DEFAULT_VIDEO_LAYOUT,
+    layout: str = LAYOUT_PLAYER,
     cancelled: Callable[[], bool] | None = None,
 ) -> Path:
     """Render `segments` into an MP4 at `out_path`; also write the YouTube description.
@@ -1532,7 +1537,7 @@ def render_preview_frame(
     photo_focus: tuple[float, float] = DEFAULT_PHOTO_FOCUS,
     photo_zoom: float = DEFAULT_PHOTO_ZOOM,
     qr_overlay: QrOverlay | None = None,
-    layout: str = DEFAULT_VIDEO_LAYOUT,
+    layout: str = LAYOUT_PLAYER,
     cancelled: Callable[[], bool] | None = None,
 ) -> Path:
     """Render ONE still PNG of the music-player video — a fast preview, no encode/audio.

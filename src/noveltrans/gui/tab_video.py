@@ -1550,11 +1550,12 @@ class VideoTab(QWidget):
             out.unlink()
 
     def _part_title(self, part_num) -> str:
-        from noveltrans.tts.video import build_upload_title
+        from noveltrans.tts.video import DEFAULT_VIDEO_LAYOUT, build_upload_title
 
         novel_title = self.project.meta.display_name()
         return build_upload_title(
-            novel_title, part_num, self._video_settings["video_title_order"]
+            novel_title, part_num, self._video_settings["video_title_order"],
+            self._video_settings.get("video_layout", DEFAULT_VIDEO_LAYOUT),
         )
 
     @staticmethod
@@ -3124,6 +3125,8 @@ class VideoTab(QWidget):
         self._save_video_setting("video_layout", self.video_layout.currentData())
         self._sync_layout_controls()
         self._maybe_refresh_preview()
+        if not self._loading_video_settings and self.project is not None:
+            self._refresh_video_list()  # the titles of parts not yet rendered gain/lose 【READING】
 
     def _sync_layout_controls(self) -> None:
         """Grey out the player-only options while the VTuber layout is chosen: it has no
