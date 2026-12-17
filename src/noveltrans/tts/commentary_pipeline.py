@@ -303,7 +303,7 @@ def make_narrator(engine, settings: dict, cancelled: Callable[[], bool]) -> Narr
 
 
 def plan_part_notes(chapters, out_path: Path, *, every: int, skip_last: bool,
-                    rewrite: tuple[str, ...] = ()):
+                    rewrite: tuple[str, ...] = (), target=None):
     """(manifest, [(note, chapter group, source hash)] still to be written) — no AI. The
     manifest lists the part's notes for `every`, carrying over each one's hashes and
     audio; a note to be written keeps its old source hash until it is, so a run that
@@ -314,7 +314,9 @@ def plan_part_notes(chapters, out_path: Path, *, every: int, skip_last: bool,
     chapters = list(chapters)
     old = N.read_notes_manifest(out_path) or N.NotesManifest()
     old_by_key = {n.key: n for n in old.notes}
-    manifest = N.NotesManifest(every=every, in_video=old.in_video)
+    # None (a listen in the preview) keeps the target the notes were written for
+    target = list(N.clamp_target(target if target is not None else old.target))
+    manifest = N.NotesManifest(every=every, in_video=old.in_video, target=target)
     pending = []
     for group in N.plan_groups(chapters, every, skip_last=skip_last):
         first, last = group[0].index + 1, group[-1].index + 1
@@ -328,8 +330,10 @@ def plan_part_notes(chapters, out_path: Path, *, every: int, skip_last: bool,
             note.video_seconds = prev.video_seconds
         text = N.read_note_text(out_path, note)
         edited = bool(text) and C.sha1(text) != note.generated_hash
+        # a new length target rewrites the AI's notes too (hand-edited ones are kept)
         fresh = (prev is not None and prev.source_hash == src
-                 and old.prompt_version == N.PROMPT_VERSION)
+                 and old.prompt_version == N.PROMPT_VERSION
+                 and list(old.target) == target)
         if note.key in rewrite or not text or not (edited or fresh):
             note.source_hash = prev.source_hash if prev is not None else ""
             pending.append((note, group, src))
@@ -342,7 +346,7 @@ def write_part_notes(
     channel: str, complete: Complete,
     progress: Callable[[str], None] = lambda _m: None,
     cancelled: Callable[[], bool] = lambda: False,
-    engine_label: str = "", rewrite: tuple[str, ...] = (),
+    engine_label: str = "", rewrite: tuple[str, ...] = (), target=None,
 ) -> list:
     """Write (or keep) the part's notes between chapters; no audio. Returns the
     manifest's `Note`s in order. Same rules as the intro/outro: a hand-edited note is
@@ -353,7 +357,10 @@ def write_part_notes(
     out_path = Path(out_path)
     chapters = list(chapters)
     manifest, pending = plan_part_notes(chapters, out_path, every=every,
-                                        skip_last=skip_last, rewrite=rewrite)
+                                        skip_last=skip_last, rewrite=rewrite,
+                                        target=N.NOTE_TARGET_SECONDS if target is None
+                                        else target)
+    bounds = N.note_chars(manifest.target)
     if pending:
         summaries = {idx: summary for idx, _label, summary in summarise_indexed(
             project, chapters, novel_title=novel_title, complete=complete,
@@ -374,8 +381,9 @@ def write_part_notes(
             progress(f"✍️ Viết {_what(note)} ({n}/{len(pending)})…")
             text = _ask(complete, N.build_note_prompt(
                 novel_title=novel_title, channel=channel, span=span,
-                digest="\n".join(lines), previous=previous[-3:]),
-                C.clean_script, lambda s: C.validate_script(s, N.NOTE_CHARS),
+                digest="\n".join(lines), previous=previous[-3:],
+                target=manifest.target),
+                C.clean_script, lambda s: C.validate_script(s, bounds),
                 _what(note))
             previous.append(N.opening_words(text))
             path = N.script_path(out_path, note)
@@ -436,6 +444,7 @@ def prepare_part_notes(
     channel: str, voice: str, audio_settings: dict, complete: Complete, narrate: Narrate,
     progress: Callable[[str], None] = lambda _m: None,
     cancelled: Callable[[], bool] = lambda: False, engine_label: str = "",
+    target=None,
 ) -> dict[int, object]:
     """Make (or reuse) the part's notes; returns {last chapter number: MergeSegment}."""
     from noveltrans.tts import chapter_notes as N
@@ -443,7 +452,7 @@ def prepare_part_notes(
     notes = write_part_notes(
         project, chapters, out_path, every=every, skip_last=skip_last,
         novel_title=novel_title, channel=channel, complete=complete, progress=progress,
-        cancelled=cancelled, engine_label=engine_label)
+        cancelled=cancelled, engine_label=engine_label, target=target)
     narrate_notes(out_path, voice=voice, audio_settings=audio_settings, narrate=narrate,
                   progress=progress, cancelled=cancelled)
     manifest = N.read_notes_manifest(out_path)

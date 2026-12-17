@@ -3004,13 +3004,14 @@ class CommentaryPreviewWorker(QThread):
                  tts_settings: dict | None = None, rewrite: tuple[str, ...] = (),
                  refresh_chapters: tuple[int, ...] = (), key: str = "",
                  with_commentary: bool = True, notes_every: int = 0,
-                 notes_skip_last: bool = False, parent=None):
+                 notes_skip_last: bool = False, notes_target=None, parent=None):
         super().__init__(parent)
         # what "scripts" writes: the intro/outro (unless off — a rewrite of one still
         # does), and the notes between chapters when `notes_every` > 0
         self.with_commentary = with_commentary
         self.notes_every = int(notes_every or 0)
         self.notes_skip_last = notes_skip_last
+        self.notes_target = notes_target
         self.project_path = Path(project_path)
         self.chapter_indices = list(chapter_indices)
         self.out_path = Path(out_path)
@@ -3105,7 +3106,7 @@ class CommentaryPreviewWorker(QThread):
                             project, chapters, self.out_path, every=self.notes_every,
                             skip_last=self.notes_skip_last, channel=self.channel,
                             rewrite=tuple(k for k in self.rewrite if k.startswith("note-")),
-                            **common):
+                            target=self.notes_target, **common):
                         scripts[note.key] = N.read_note_text(self.out_path, note)
             finally:
                 project.close()
@@ -3188,11 +3189,13 @@ class VideoWorker(PausableWorker):
         chapter_notes: bool = False,
         notes_every: int = 1,
         notes_in_index: bool = False,  # each note its own line in the description index
+        notes_target: tuple[int, int] | None = None,  # (min, max) s; None → 20–40
         title_tag: str | None = None,  # VTuber stream tag; None → 【READING】, "" → none
         parent=None,
     ):
         super().__init__(parent)
         self.title_tag = title_tag
+        self.notes_target = notes_target
         self.qr_overlay = qr_overlay
         self.commentary = commentary
         self.chapter_notes = chapter_notes
@@ -3581,6 +3584,7 @@ class VideoWorker(PausableWorker):
                             audio_settings=audio_settings, complete=translator.complete,
                             narrate=narrate, progress=progress,
                             cancelled=lambda: self._cancelled, engine_label=engine_name,
+                            target=self.notes_target,
                         )
                 except CommentaryError as exc:
                     if self._cancelled:

@@ -370,7 +370,8 @@ class VideoTab(QWidget):
         self.notes_check = QCheckBox("Bình luận chương, mỗi")
         self.notes_check.setChecked(self.config.video_chapter_notes)
         notes_tip = (
-            "Chèn một lời bình ngắn của kênh (~20–40 giây) sau mỗi N chương: cảm nhận về "
+            "Chèn một lời bình ngắn của kênh sau mỗi N chương (độ dài chỉnh trong Cài đặt, "
+            "mặc định ~20–40 giây): cảm nhận về "
             "diễn biến vừa nghe và một chi tiết đáng chú ý. Cùng engine AI và giọng đọc "
             "với phần giới thiệu & bình luận.\n\nNếu có bình luận cuối video thì nhóm "
             "chương cuối không có lời bình riêng. Lời bình nằm cạnh video "
@@ -2779,7 +2780,8 @@ class VideoTab(QWidget):
             ai_params=self._ai_engine_params(), voice=voice,
             tts_settings=self._commentary_tts_settings(),
             notes_every=self.notes_every.value() if self.notes_check.isChecked() else 0,
-            with_commentary=self.commentary_check.isChecked(), parent=self,
+            with_commentary=self.commentary_check.isChecked(),
+            notes_target=self.config.video_note_seconds, parent=self,
         )
         dialog.exec()
         # An edited intro changes the description's "Nội dung phần này" line of a part
@@ -4654,6 +4656,8 @@ class VideoTab(QWidget):
 
     def _commentary_note(self) -> str:
         """The confirm dialogs' line about the intro, commentary and notes, or ""."""
+        from noveltrans.tts.chapter_notes import target_label
+
         lines = []
         if self._commentary_on():
             lines.append(
@@ -4664,7 +4668,8 @@ class VideoTab(QWidget):
         if self._notes_on():
             lines.append(
                 f"\nSau mỗi {self.notes_every.value()} chương có một lời bình ngắn của "
-                "kênh (~20–40 giây), AI viết và đọc trước khi render."
+                f"kênh (~{target_label(self.config.video_note_seconds)}), AI viết và đọc "
+                "trước khi render."
             )
         return "".join(lines)
 
@@ -4770,6 +4775,7 @@ class VideoTab(QWidget):
             chapter_notes=notes,
             notes_every=self.notes_every.value(),
             notes_in_index=self.notes_index_check.isChecked(),
+            notes_target=self.config.video_note_seconds,
             title_tag=self.config.video_title_tag,
         )
         self._video_worker.progress.connect(self._on_video_progress)

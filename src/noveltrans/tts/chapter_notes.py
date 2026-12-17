@@ -1,7 +1,7 @@
 """The channel's short notes between chapters (feature 140, "Bình luận chương").
 
 Optional, off by default: after every N chapters of a part the channel says a few words
-(20–40 s) about what just happened — the original commentary YouTube looks for, spread
+(20–40 s by default; Settings sets the target) about what just happened — the original commentary YouTube looks for, spread
 through the video rather than only at its ends. Written by the video tab's AI engine
 from the same cached chapter summaries as the intro/outro, voiced in the part's voice,
 and rendered as an extra segment right after the group's last chapter.
@@ -28,8 +28,32 @@ PROMPT_VERSION = 1
 MANIFEST_VERSION = 1
 NOTE_KIND = "note"
 # 20-40 s at ~15 chars/s, with slack either side.
-NOTE_CHARS = (250, 750)
-NOTE_TARGET_SECONDS = (20, 40)
+NOTE_TARGET_SECONDS = (20, 40)  # the default target; Settings can change it
+NOTE_SECONDS_RANGE = (5, 300)
+WORDS_PER_SECOND = 2.8  # spoken Vietnamese at speed 1.0, for the prompt's word count
+
+
+def clamp_target(target) -> tuple[int, int]:
+    """A (min, max) seconds target within `NOTE_SECONDS_RANGE`, min ≤ max."""
+    try:
+        lo, hi = (int(round(float(x))) for x in target)
+    except (TypeError, ValueError):
+        return NOTE_TARGET_SECONDS
+    low, high = NOTE_SECONDS_RANGE
+    lo, hi = max(low, min(lo, high)), max(low, min(hi, high))
+    return (lo, hi) if lo <= hi else (hi, lo)
+
+
+def note_chars(target) -> tuple[int, int]:
+    """The accepted note length in characters for a seconds target (≈15 chars/s, with
+    slack either side — 20–40 s gives 240–750)."""
+    lo, hi = clamp_target(target)
+    return int(lo * C.CHARS_PER_SECOND * 0.8), int(hi * C.CHARS_PER_SECOND * 1.25)
+
+
+def target_label(target) -> str:
+    lo, hi = clamp_target(target)
+    return f"{lo} giây" if lo == hi else f"{lo}–{hi} giây"
 MAX_EVERY = 50
 # How a note is titled — on screen while it plays, and as its own line in the
 # description index when the "mốc bình luận" option is on.
@@ -70,15 +94,18 @@ def plan_groups(chapters: list, every: int, *, skip_last: bool) -> list[list]:
 
 
 def build_note_prompt(*, novel_title: str, channel: str, span: str, digest: str,
-                      previous: list[str]) -> str:
+                      previous: list[str], target=NOTE_TARGET_SECONDS) -> str:
+    lo, hi = clamp_target(target)
+    words_lo, words_hi = round(lo * WORDS_PER_SECOND), round(hi * WORDS_PER_SECOND)
+    words = f"{words_lo}" if words_lo == words_hi else f"{words_lo}–{words_hi}"
     avoid = ""
     if previous:
         joined = "; ".join(f"“{p}”" for p in previous)
         avoid = f" Các lời bình trước đã mở đầu bằng: {joined} — hãy mở đầu khác đi."
     return (
         f"Bạn là người dẫn của kênh đọc truyện “{channel}”. Người nghe vừa nghe xong "
-        f"{span} của truyện “{novel_title}”. Viết một lời bình ngắn 60–110 từ (khoảng "
-        "20–40 giây đọc) chen giữa video: cảm nhận của kênh về diễn biến vừa xảy ra, chỉ "
+        f"{span} của truyện “{novel_title}”. Viết một lời bình khoảng {words} từ (khoảng "
+        f"{target_label(target)} đọc) chen giữa video: cảm nhận của kênh về diễn biến vừa xảy ra, chỉ "
         "ra MỘT chi tiết hoặc nhân vật đáng chú ý và vì sao nó hay, rồi một câu gợi tò "
         "mò để nghe tiếp. Xưng “mình”, gọi người nghe là “các bạn”. Không chào hỏi, không "
         "nhắc tên kênh, không kể lại toàn bộ chương, không đoán diễn biến sau, không bịa "
@@ -118,6 +145,7 @@ class NotesManifest:
     every: int = 1
     notes: list[Note] = field(default_factory=list)
     in_video: bool = False
+    target: list[int] = field(default_factory=lambda: list(NOTE_TARGET_SECONDS))  # seconds
 
 
 def script_path(out_path: Path, note: Note) -> Path:
@@ -144,6 +172,7 @@ def read_notes_manifest(out_path: Path) -> NotesManifest | None:
             notes=[Note(**{k: v for k, v in n.items() if k in Note.__dataclass_fields__})
                    for n in data.get("notes") or []],
             in_video=bool(data.get("in_video", False)),
+            target=list(clamp_target(data.get("target") or NOTE_TARGET_SECONDS)),
         )
     except (OSError, ValueError, TypeError, AttributeError):
         return None

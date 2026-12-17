@@ -474,6 +474,35 @@ class SettingsDialog(QDialog):
         tag_row.addWidget(tag_reset)
         form.addRow("Tiền tố tiêu đề (VTuber):", tag_row)
 
+        from noveltrans.tts.chapter_notes import NOTE_SECONDS_RANGE
+
+        note_lo, note_hi = config.video_note_seconds
+        self.note_min_spin = QSpinBox()
+        self.note_max_spin = QSpinBox()
+        for spin, value in ((self.note_min_spin, note_lo), (self.note_max_spin, note_hi)):
+            spin.setRange(*NOTE_SECONDS_RANGE)
+            spin.setSuffix(" giây")
+            spin.setValue(value)
+            spin.setToolTip(
+                "Thời lượng AI nhắm tới cho mỗi lời bình chương (đoạn phân tích sau mỗi N "
+                "chương). Mặc định 20–40 giây; đặt hai ô bằng nhau để nhắm một độ dài cố "
+                "định.\n\nĐổi mục tiêu thì lời bình do AI viết được viết lại ở lần tạo "
+                "video sau; lời bình đã sửa tay được giữ nguyên.")
+        self.note_min_spin.valueChanged.connect(
+            lambda v: self.note_max_spin.setValue(max(v, self.note_max_spin.value())))
+        self.note_max_spin.valueChanged.connect(
+            lambda v: self.note_min_spin.setValue(min(v, self.note_min_spin.value())))
+        note_reset = QPushButton("Mặc định")
+        note_reset.clicked.connect(lambda: (self.note_min_spin.setValue(20),
+                                            self.note_max_spin.setValue(40)))
+        note_row = QHBoxLayout()
+        note_row.addWidget(self.note_min_spin)
+        note_row.addWidget(QLabel("đến"))
+        note_row.addWidget(self.note_max_spin)
+        note_row.addWidget(note_reset)
+        note_row.addStretch(1)
+        form.addRow("Độ dài bình luận chương:", note_row)
+
         self.qr_bank_edit = QLineEdit(config.video_qr_bank)
         self.qr_bank_edit.setPlaceholderText("VD: TECHCOMBANK")
         form.addRow("Tên ngân hàng (video):", self.qr_bank_edit)
@@ -959,6 +988,8 @@ class SettingsDialog(QDialog):
         self.config.video_qr_image = self.qr_image_edit.text().strip()
         self.config.video_qr_bank = self.qr_bank_edit.text().strip()
         self.config.video_title_tag = self.title_tag_edit.text()
+        self.config.video_note_seconds = (self.note_min_spin.value(),
+                                          self.note_max_spin.value())
         self.config.register_title_tags()
         self.config.video_qr_account = self.qr_account_edit.text().strip()
         self.config.library_dir = self.library_edit.currentText()

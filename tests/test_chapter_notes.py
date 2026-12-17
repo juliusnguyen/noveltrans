@@ -504,3 +504,67 @@ def test_tab_option_rewrites_rendered_descriptions(qapp, tmp_path, project_path,
     tab.project = None
     project.close()
     tab.shutdown()
+
+
+# ------------------------------------------------------------------ length target (Settings)
+
+
+def test_target_clamps_and_sets_the_bounds():
+    assert N.clamp_target((40, 20)) == (20, 40)
+    assert N.clamp_target((1, 999)) == N.NOTE_SECONDS_RANGE
+    assert N.clamp_target("nope") == N.NOTE_TARGET_SECONDS
+    assert N.note_chars((20, 40)) == (240, 750)
+    assert N.note_chars((60, 60)) == (720, 1125)
+    assert N.target_label((30, 30)) == "30 giây"
+
+
+def test_prompt_follows_the_target():
+    prompt = N.build_note_prompt(novel_title="K", channel="F", span="chương 1",
+                                 digest="…", previous=[], target=(60, 90))
+    assert "168–252 từ" in prompt and "60–90 giây" in prompt
+
+
+def test_old_manifest_reads_the_default_target(tmp_path):
+    import json
+
+    path = tmp_path / "p.notes.json"
+    path.write_text(json.dumps({"version": 1, "prompt_version": 1, "notes": []}),
+                    encoding="utf-8")
+    assert N.read_notes_manifest(tmp_path / "p.mp4").target == list(N.NOTE_TARGET_SECONDS)
+
+
+def test_new_target_rewrites_ai_notes_but_keeps_hand_edits(project, tmp_path):
+    out = tmp_path / "part" / "part.mp4"
+    _prepare(project, out, NoteLLM(), FakeNarrator())
+    mine = "Lời bình chương hai do chính mình viết, các bạn thấy sao? " * 5
+    (out.parent / "part.note-2-2.txt").write_text(mine, encoding="utf-8")
+    llm = NoteLLM()
+    write_part_notes(project, project.chapters(), out, every=1, skip_last=True,
+                     novel_title="K", channel="F", complete=llm, target=(15, 50))
+    assert llm.count("Bạn là người dẫn") == 2  # notes 1 and 3; the edited 2 is kept
+    assert "15–50 giây" in llm.prompts[-1]
+    assert N.read_notes_manifest(out).target == [15, 50]
+    llm = NoteLLM()
+    write_part_notes(project, project.chapters(), out, every=1, skip_last=True,
+                     novel_title="K", channel="F", complete=llm, target=(15, 50))
+    assert llm.prompts == []
+
+
+def test_config_note_seconds(tmp_path):
+    from PySide6.QtCore import QSettings
+
+    from noveltrans.config import AppConfig
+
+    config = AppConfig()
+    config._s = QSettings(str(tmp_path / "s.ini"), QSettings.Format.IniFormat)
+    assert config.video_note_seconds == (20, 40)
+    config.video_note_seconds = (90, 30)
+    assert config.video_note_seconds == (30, 90)
+
+
+def test_tab_confirm_note_shows_the_target(qapp, tmp_path):
+    tab, config = _tab(tmp_path)
+    config.video_note_seconds = (45, 45)
+    tab.notes_check.setChecked(True)
+    assert "~45 giây" in tab._commentary_note()
+    tab.shutdown()

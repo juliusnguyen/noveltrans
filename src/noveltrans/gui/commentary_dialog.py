@@ -59,7 +59,7 @@ class CommentaryDialog(QDialog):
     def __init__(self, project, chapters, out_path: Path, *, title: str, novel_title: str,
                  channel: str, part_num: int | None, ai_params: dict, voice: str,
                  tts_settings: dict, notes_every: int = 0, with_commentary: bool = True,
-                 parent=None):
+                 notes_target: tuple[int, int] | None = None, parent=None):
         super().__init__(parent)
         self.setWindowTitle(f"Lời giới thiệu & bình luận — {title}")
         self.resize(1100, 760)
@@ -74,6 +74,7 @@ class CommentaryDialog(QDialog):
         self.tts_settings = tts_settings
         # the notes between chapters (0 = option off): the same groups the render plans
         self.notes_every = int(notes_every or 0)
+        self.notes_target = N.clamp_target(notes_target or N.NOTE_TARGET_SECONDS)
         self.with_commentary = with_commentary
         self.notes_skip_last = with_commentary
         self.note_plan = [
@@ -132,7 +133,7 @@ class CommentaryDialog(QDialog):
             notes_box = QWidget()
             notes_layout = QVBoxLayout(notes_box)
             for key, heading in self.note_plan:
-                self._add_editor(notes_layout, key, heading, N.NOTE_TARGET_SECONDS,
+                self._add_editor(notes_layout, key, heading, self.notes_target,
                                  height=130)
             notes_layout.addStretch(1)
             scroll = QScrollArea()
@@ -282,7 +283,7 @@ class CommentaryDialog(QDialog):
             novel_title=self.novel_title, channel=self.channel, part_num=self.part_num,
             ai_params=self.ai_params, voice=self.voice, tts_settings=self.tts_settings,
             with_commentary=self.with_commentary, notes_every=self.notes_every,
-            notes_skip_last=self.notes_skip_last,
+            notes_skip_last=self.notes_skip_last, notes_target=self.notes_target,
         )
 
     def _run_scripts(self, rewrite: tuple[str, ...] = (), refresh: tuple[int, ...] = ()) -> None:

@@ -1155,7 +1155,7 @@ class AppConfig:
 
     @property
     def video_chapter_notes(self) -> bool:
-        """Add the channel's short note (20–40 s) after every few chapters. Off by
+        """Add the channel's short note (`video_note_seconds`) after every few chapters. Off by
         default."""
         return self._s.value("video_chapter_notes", False, type=bool)
 
@@ -1172,6 +1172,24 @@ class AppConfig:
     @video_notes_in_index.setter
     def video_notes_in_index(self, value: bool) -> None:
         self._s.setValue("video_notes_in_index", bool(value))
+
+    @property
+    def video_note_seconds(self) -> tuple[int, int]:
+        """(min, max) seconds the AI aims each note between chapters at (Settings).
+        Default 20–40 s; equal values ask for one length."""
+        from noveltrans.tts.chapter_notes import NOTE_TARGET_SECONDS, clamp_target
+
+        lo = self._s.value("video_note_seconds_min", NOTE_TARGET_SECONDS[0], type=int)
+        hi = self._s.value("video_note_seconds_max", NOTE_TARGET_SECONDS[1], type=int)
+        return clamp_target((lo, hi))
+
+    @video_note_seconds.setter
+    def video_note_seconds(self, value) -> None:
+        from noveltrans.tts.chapter_notes import clamp_target
+
+        lo, hi = clamp_target(value)
+        self._s.setValue("video_note_seconds_min", lo)
+        self._s.setValue("video_note_seconds_max", hi)
 
     @property
     def video_chapter_notes_every(self) -> int:
