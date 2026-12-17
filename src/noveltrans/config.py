@@ -1136,6 +1136,16 @@ class AppConfig:
         self._s.setValue("video_chapter_notes", bool(value))
 
     @property
+    def video_notes_in_index(self) -> bool:
+        """List each note between chapters as its own line in the description index
+        ("Bình luận về: …"). Off by default: the index stays one line per chapter."""
+        return self._s.value("video_notes_in_index", False, type=bool)
+
+    @video_notes_in_index.setter
+    def video_notes_in_index(self, value: bool) -> None:
+        self._s.setValue("video_notes_in_index", bool(value))
+
+    @property
     def video_chapter_notes_every(self) -> int:
         """How many chapters each note between chapters follows (1–50)."""
         return max(1, min(50, self._s.value("video_chapter_notes_every", 1, type=int)))

@@ -320,7 +320,8 @@ def plan_part_notes(chapters, out_path: Path, *, every: int, skip_last: bool,
         first, last = group[0].index + 1, group[-1].index + 1
         src = C.source_hash([c.audio_fingerprint() for c in group])
         prev = old_by_key.get(N.note_key(first, last))
-        note = N.Note(first=first, last=last, title=N.note_title(first, last), source_hash=src)
+        note = N.Note(first=first, last=last, title=N.note_index_title(group),
+                      source_hash=src)
         if prev is not None:
             note.generated_hash, note.audio = prev.generated_hash, prev.audio
             note.audio_key, note.seconds = prev.audio_key, prev.seconds
@@ -366,15 +367,16 @@ def write_part_notes(
             lines = [f"{_label(c)}: {summaries[c.index]}" for c in group
                      if summaries.get(c.index)]
             if not lines:
-                raise CommentaryError(f"Chưa tóm tắt được {note.title.lower()}.")
+                raise CommentaryError(
+                    f"Chưa tóm tắt được chương để viết {_what(note)}.")
             span = (f"chương {note.first}" if note.first == note.last
                     else f"chương {note.first} đến chương {note.last}")
-            progress(f"✍️ Viết {note.title.lower()} ({n}/{len(pending)})…")
+            progress(f"✍️ Viết {_what(note)} ({n}/{len(pending)})…")
             text = _ask(complete, N.build_note_prompt(
                 novel_title=novel_title, channel=channel, span=span,
                 digest="\n".join(lines), previous=previous[-3:]),
                 C.clean_script, lambda s: C.validate_script(s, N.NOTE_CHARS),
-                note.title.lower())
+                _what(note))
             previous.append(N.opening_words(text))
             path = N.script_path(out_path, note)
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -383,6 +385,13 @@ def write_part_notes(
             N.write_notes_manifest(out_path, manifest)  # a later failure keeps this one
     N.write_notes_manifest(out_path, manifest)
     return manifest.notes
+
+
+def _what(note) -> str:
+    """'bình luận chương 5' — for progress and error messages."""
+    from noveltrans.tts import chapter_notes as N
+
+    return N.note_title(note.first, note.last).lower()
 
 
 def _label(chapter) -> str:
@@ -408,16 +417,16 @@ def narrate_notes(out_path: Path, *, voice: str, audio_settings: dict, narrate: 
             raise CommentaryError("Đã dừng theo yêu cầu.")
         text = N.read_note_text(out_path, note)
         if not text:
-            raise CommentaryError(f"Chưa có {note.title.lower()} để đọc.")
+            raise CommentaryError(f"Chưa có {_what(note)} để đọc.")
         akey = C.audio_key(text, voice, audio_settings)
         wav = N.wav_path(out_path, note)
         if note.audio_key == akey and wav.is_file() and note.seconds > 0:
             continue
-        progress(f"🎙️ Đọc {note.title.lower()}…")
+        progress(f"🎙️ Đọc {_what(note)}…")
         try:
             seconds = narrate(text, wav)
         except NovelTransError as exc:
-            raise CommentaryError(f"Không đọc được {note.title.lower()}: {exc}") from exc
+            raise CommentaryError(f"Không đọc được {_what(note)}: {exc}") from exc
         note.audio, note.audio_key, note.seconds = wav.name, akey, round(float(seconds), 3)
         N.write_notes_manifest(out_path, manifest)
 

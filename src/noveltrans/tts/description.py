@@ -102,6 +102,16 @@ def was_truncated(text: str) -> bool:
     return any(line.startswith(TRUNCATION_PREFIX) for line in (text or "").splitlines())
 
 
+def is_chapter_line(line: str) -> bool:
+    """False for the index lines that are not chapters: the intro, the channel's
+    commentary and the notes between chapters (feature 140)."""
+    from noveltrans.tts.chapter_notes import is_note_title
+    from noveltrans.tts.commentary import COMMENTARY_TITLES
+
+    title = line.split(" ", 1)[-1].strip()
+    return title not in COMMENTARY_TITLES and not is_note_title(title)
+
+
 def indexed_chapter_count(text: str) -> int:
     """How many chapters a description's index accounts for: listed + reported dropped.
 
@@ -109,13 +119,9 @@ def indexed_chapter_count(text: str) -> int:
     deleted" (it doesn't) without re-deriving the description — and counting the marker's
     own N is what keeps a *trimmed* index from looking like a shrunken one.
     """
-    from noveltrans.tts.commentary import COMMENTARY_TITLES
-
     listed = sum(
         1 for line in (text or "").splitlines()
-        if _TIMESTAMP_LINE.match(line)
-        # the intro and the channel's commentary (feature 140) are not chapters
-        and line.split(" ", 1)[-1].strip() not in COMMENTARY_TITLES
+        if _TIMESTAMP_LINE.match(line) and is_chapter_line(line)
     )
     match = _DROPPED_COUNT.search(text or "")
     return listed + (int(match.group(1)) if match else 0)
@@ -188,7 +194,8 @@ def fit_description(
         kept.append(line)
         used += cost
 
-    dropped = total - len(kept)
+    # "còn N chương nữa" counts chapters only — not the intro/outro/note lines cut with them
+    dropped = sum(1 for line in chapter_lines[len(kept):] if is_chapter_line(line))
     tail = [truncation_line(dropped, limit)] if dropped else []
     text = join([*before, *kept, *tail, *after])
     return clamp_description(text, max_chars=limit), dropped

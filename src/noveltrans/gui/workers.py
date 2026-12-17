@@ -3187,6 +3187,7 @@ class VideoWorker(PausableWorker):
         # voice as the commentary; off by default)
         chapter_notes: bool = False,
         notes_every: int = 1,
+        notes_in_index: bool = False,  # each note its own line in the description index
         parent=None,
     ):
         super().__init__(parent)
@@ -3194,6 +3195,7 @@ class VideoWorker(PausableWorker):
         self.commentary = commentary
         self.chapter_notes = chapter_notes
         self.notes_every = max(1, int(notes_every or 1))
+        self.notes_in_index = notes_in_index
         self.ai_params = dict(ai_params or {})
         self.tts_settings = dict(tts_settings or {})
         self.project_path = Path(project_path)
@@ -3610,8 +3612,11 @@ class VideoWorker(PausableWorker):
 
         from noveltrans.tts.chapter_notes import fold_notes
 
-        # the notes between chapters are not index entries: their time joins the chapter
-        timed = fold_notes(with_real_durations(segments))
+        # the notes between chapters: their own "Bình luận về: …" index lines when asked
+        # for, otherwise their time joins the chapter before each
+        timed = with_real_durations(segments)
+        if not self.notes_in_index:
+            timed = fold_notes(timed)
         overview = ""
         if with_commentary:
             from noveltrans.tts.commentary import read_manifest

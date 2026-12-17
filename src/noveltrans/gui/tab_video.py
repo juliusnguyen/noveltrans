@@ -390,6 +390,16 @@ class VideoTab(QWidget):
         self.notes_every.valueChanged.connect(
             lambda v: self._save_video_setting("video_chapter_notes_every", v)
         )
+        self.notes_index_check = QCheckBox("Mốc bình luận trong mục lục")
+        self.notes_index_check.setChecked(self.config.video_notes_in_index)
+        self.notes_index_check.setToolTip(
+            "Thêm mỗi lời bình chương thành một dòng riêng trong mục lục mô tả YouTube, "
+            "dạng “12:30 Bình luận về: Chương 5: …”.\n\nTắt: thời lượng lời bình được "
+            "tính vào chương đứng trước (mục lục ngắn hơn, ít bị cắt vì giới hạn 5000 ký "
+            "tự). Đổi lựa chọn này cập nhật luôn mô tả của các phần đã tạo — không cần "
+            "render lại."
+        )
+        self.notes_index_check.toggled.connect(self._on_notes_index_toggled)
 
         from noveltrans.tts.video import VIDEO_LAYOUTS
 
@@ -470,6 +480,7 @@ class VideoTab(QWidget):
         row.addWidget(self.commentary_check)
         row.addWidget(self.notes_check)
         row.addWidget(self.notes_every)
+        row.addWidget(self.notes_index_check)
 
         row2 = QHBoxLayout()
         row2.addWidget(QLabel("Ảnh nền:"))
@@ -2306,16 +2317,18 @@ class VideoTab(QWidget):
         With `out_path` (the part's .mp4), a video rendered with the intro and channel
         commentary (feature 140) gets them too, so the chapter timestamps keep the
         intro's offset and the index lists both."""
-        from noveltrans.tts.chapter_notes import rendered_notes
+        from noveltrans.tts.chapter_notes import described_segments, rendered_notes
         from noveltrans.tts.merge import MergeSegment, chapter_marker_title
 
-        # the notes between chapters (if the video has them) lengthen their chapter
-        notes = rendered_notes(out_path)
         segments = [
-            MergeSegment(path="", seconds=c.audio_seconds + notes.get(c.index + 1, 0.0),
-                         title=chapter_marker_title(c))
+            MergeSegment(path="", seconds=c.audio_seconds, title=chapter_marker_title(c))
             for c in window.chapters
         ]
+        # the notes between chapters the video has: their own index lines, or added to
+        # their chapter's time (the "Mốc bình luận trong mục lục" option)
+        segments = described_segments(
+            segments, list(window.chapters), rendered_notes(out_path),
+            in_index=self.notes_index_check.isChecked())
         intro, outro = self._part_commentary(out_path)
         if intro is not None and outro is not None:
             segments = [intro, *segments, outro]
@@ -2343,7 +2356,8 @@ class VideoTab(QWidget):
         from noveltrans.tts.video import fit_video_description
 
         segments = self._part_segments(window, out_path)
-        has_commentary = len(segments) == len(window.chapters) + 2
+        intro, outro = self._part_commentary(out_path)
+        has_commentary = intro is not None and outro is not None
         manifest = read_manifest(out_path) if has_commentary else None
         return fit_video_description(
             segments,
@@ -2445,11 +2459,14 @@ class VideoTab(QWidget):
         # A part rendered with the intro and channel commentary (feature 140): its index
         # opens with "0:00 Giới thiệu" (YouTube wants the first stamp at 0:00) and ends
         # with the commentary; the chapters start after the intro.
-        from noveltrans.tts.chapter_notes import rendered_notes
+        from noveltrans.tts.chapter_notes import note_index_title, rendered_notes
 
         out_path = self._part_output_path(window, whole_novel=whole_novel)
         intro, outro = self._part_commentary(out_path)
         notes = rendered_notes(out_path)
+        notes_in_index = self.notes_index_check.isChecked()
+        by_number = {c.index + 1: c for c in window.chapters}
+        mids: dict[int, tuple] = {}  # chapter position → its note's index entry
         around: tuple[list, list] = ([], [])
         if intro is not None and outro is not None:
             around[0].append((_yt_timestamp(0.0), "", intro.title))
@@ -2462,7 +2479,14 @@ class VideoTab(QWidget):
             # app calls this chapter otherwise.
             numbers.append(number if number is not None else chapter.index + 1)
             rests.append(rest)
-            start += chapter.audio_seconds + notes.get(chapter.index + 1, 0.0)
+            start += chapter.audio_seconds
+            note = notes.get(chapter.index + 1)
+            if note is not None:
+                if notes_in_index:
+                    group = [by_number[n] for n in range(note.first, note.last + 1)
+                             if n in by_number] or [chapter]
+                    mids[len(rests) - 1] = (_yt_timestamp(start), "", note_index_title(group))
+                start += note.video_seconds
         if intro is not None and outro is not None:
             around[1].append((_yt_timestamp(start), "", outro.title))
 
@@ -2476,7 +2500,7 @@ class VideoTab(QWidget):
         worker.finished_ok.connect(
             lambda titles, fell_back: self._on_shorten_ready(
                 window, desc_edit, button, status, whole_novel,
-                stamps, numbers, rests, titles, fell_back, keep_extras, around,
+                stamps, numbers, rests, titles, fell_back, keep_extras, around, mids,
             )
         )
         worker.failed.connect(
@@ -2488,7 +2512,7 @@ class VideoTab(QWidget):
     def _on_shorten_ready(
         self, window, desc_edit, button, status, whole_novel,
         stamps, numbers, originals, titles, fell_back, keep_extras=True,
-        around=((), ()),
+        around=((), ()), mids=None,
     ) -> None:
         from noveltrans.tts.description import build_short_description, short_chapter_label
 
@@ -2496,12 +2520,13 @@ class VideoTab(QWidget):
         if len(titles) != len(originals):  # a worker that lost its place — keep the old text
             self._on_shorten_failed(button, status, "Số dòng trả về không khớp số chương.")
             return
-        entries = [
-            *around[0],
-            *[(stamp, short_chapter_label(number), title)
-              for stamp, number, title in zip(stamps, numbers, titles)],
-            *around[1],
-        ]
+        mids = mids or {}
+        body = []
+        for pos, (stamp, number, title) in enumerate(zip(stamps, numbers, titles)):
+            body.append((stamp, short_chapter_label(number), title))
+            if pos in mids:  # a note between chapters with its own index line
+                body.append(mids[pos])
+        entries = [*around[0], *body, *around[1]]
         extras_before, extras_after = (
             self._short_description_extras() if keep_extras else ([], [])
         )
@@ -3200,6 +3225,7 @@ class VideoTab(QWidget):
             self.commentary_check.setChecked(bool(values["video_commentary"]))
             self.notes_check.setChecked(bool(values["video_chapter_notes"]))
             self.notes_every.setValue(int(values["video_chapter_notes_every"]))
+            self.notes_index_check.setChecked(bool(values["video_notes_in_index"]))
             self.show_bars_check.setChecked(bool(values["video_show_bars"]))
             self._set_combo(self.video_layout, values["video_layout"])
             self.video_image_edit.setText(values["video_image_path"])
@@ -4598,6 +4624,15 @@ class VideoTab(QWidget):
             voice = self.voice_combo.currentData() or self.voice_combo.currentText().strip()
         return self.commentary_check.isChecked() and voice != SOURCE_AUDIO_KEY
 
+    def _on_notes_index_toggled(self, on: bool) -> None:
+        """Save, then rewrite the descriptions of rendered parts — the option changes
+        only their index text, never the video."""
+        self._save_video_setting("video_notes_in_index", on)
+        if self._loading_video_settings or self.project is None:
+            return
+        self._resync_descriptions_and_report()
+        self._refresh_video_list()
+
     def _notes_on(self, voice: str | None = None) -> bool:
         """Whether this render adds the channel's notes between chapters."""
         if voice is None:
@@ -4721,6 +4756,7 @@ class VideoTab(QWidget):
             tts_settings=self._commentary_tts_settings() if commentary or notes else None,
             chapter_notes=notes,
             notes_every=self.notes_every.value(),
+            notes_in_index=self.notes_index_check.isChecked(),
         )
         self._video_worker.progress.connect(self._on_video_progress)
         self._video_worker.file_done.connect(self._on_video_file_done)

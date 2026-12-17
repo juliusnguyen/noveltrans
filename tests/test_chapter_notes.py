@@ -85,7 +85,7 @@ def test_rendered_notes_follow_the_render(tmp_path):
         N.Note(first=1, last=2, title="x", seconds=25.0)]))
     assert N.rendered_notes(out) == {}  # not in the video yet
     N.set_notes_in_video(out, True)
-    assert N.rendered_notes(out) == {2: 25.0}
+    assert {k: n.video_seconds for k, n in N.rendered_notes(out).items()} == {2: 25.0}
     N.set_notes_in_video(out, False)
     assert N.rendered_notes(out) == {}
 
@@ -153,7 +153,8 @@ def test_prepare_writes_one_note_per_group(project, tmp_path):
     segments = _prepare(project, out, llm, narrator, every=1, skip_last=True)
     assert sorted(segments) == [1, 2, 3]  # no note after the last chapter (outro follows)
     seg = segments[2]
-    assert (seg.title, seg.speaker, seg.kind) == ("Bình luận chương 2", "Fox Novel", "note")
+    assert seg.title == "Bình luận về: Chương 2"
+    assert (seg.speaker, seg.kind) == ("Fox Novel", "note")
     assert seg.seconds > 0 and Path(seg.path).is_file()
     assert (out.parent / "part.note-2-2.txt").read_text(encoding="utf-8").strip() == NOTE_BODY
     assert llm.count("Tóm tắt chương") == 4
@@ -165,7 +166,7 @@ def test_groups_of_two_without_outro(project, tmp_path):
     out = tmp_path / "part" / "part.mp4"
     segments = _prepare(project, out, NoteLLM(), FakeNarrator(), every=2, skip_last=False)
     assert sorted(segments) == [2, 4]
-    assert segments[4].title == "Bình luận chương 3–4"
+    assert segments[4].title == "Bình luận về: Chương 3–4"
 
 
 def test_second_run_reuses_everything(project, tmp_path):
@@ -294,11 +295,12 @@ def test_worker_puts_notes_after_their_chapters(qapp, tmp_path, project_path, re
     segs = render_stubs[0]
     kinds = [s.kind for s in segs]
     assert kinds == ["", "note", "", "note", "", "note"]  # no outro → the last one too
-    assert segs[1].speaker == "Fox Novel" and segs[1].title == "Bình luận chương 1"
+    assert segs[1].speaker == "Fox Novel" and segs[1].title.startswith("Bình luận về: ")
     out = Path(files[0])
-    assert N.rendered_notes(out) == {1: 0.5, 2: 0.5, 3: 0.5}
+    assert {k: n.video_seconds for k, n in N.rendered_notes(out).items()} == \
+        {1: 0.5, 2: 0.5, 3: 0.5}
     desc = (out.parent / f"{out.stem}.txt").read_text(encoding="utf-8")
-    assert "Bình luận chương" not in desc  # folded into the chapters in the index
+    assert "Bình luận về" not in desc  # folded into the chapters in the index
 
 
 def test_worker_without_notes_marks_them_out_of_the_video(qapp, tmp_path, project_path,
@@ -437,3 +439,68 @@ def test_scripts_sidecar_names_match_the_dialog(tmp_path):
     note = N.Note(first=3, last=4)
     assert N.script_path(tmp_path / "p.mp4", note) == C.sidecar(tmp_path / "p.mp4",
                                                                 ".note-3-4.txt")
+
+
+# ------------------------------------------------------------------ notes in the index
+
+
+def test_described_segments_folds_or_lists_notes():
+    chapters = [_Ch(i) for i in range(3)]
+    for c in chapters:
+        c.title, c.translated_title = f"第{c.index + 1}章", f"Chương {c.index + 1}: Tên"
+    segs = [MergeSegment(path="", seconds=10.0, title=f"Chương {i}: Tên") for i in (1, 2, 3)]
+    notes = {2: N.Note(first=1, last=2, video_seconds=4.0)}
+    folded = N.described_segments(segs, chapters, notes, in_index=False)
+    assert [s.seconds for s in folded] == [10.0, 14.0, 10.0]
+    listed = N.described_segments(segs, chapters, notes, in_index=True)
+    assert [s.title for s in listed][2] == "Bình luận về: Chương 1–2"
+    assert [s.seconds for s in listed] == [10.0, 10.0, 4.0, 10.0]
+
+
+def test_note_lines_are_not_counted_as_chapters():
+    from noveltrans.tts.description import fit_description, indexed_chapter_count
+
+    lines = ["0:00 Chương 1: A", "0:10 Bình luận về: Chương 1: A", "0:20 Chương 2: B"]
+    text, _ = fit_description(["Tên truyện: x", "Mục lục chương:"], lines, ["Tạo bởi: y"])
+    assert indexed_chapter_count(text) == 2
+    # cut to fit: the "còn N chương nữa" marker counts chapters only
+    many = []
+    for i in range(1, 200):
+        many += [f"{i}:00 Chương {i}: " + "x" * 30, f"{i}:30 Bình luận về: Chương {i}"]
+    text, dropped = fit_description(["Tên truyện: x", "Mục lục chương:"], many,
+                                    ["Tạo bởi: y"])
+    assert dropped and indexed_chapter_count(text) == 199
+
+
+def test_worker_lists_notes_in_the_index_when_asked(qapp, tmp_path, project_path,
+                                                    render_stubs):
+    _f, files = _run_worker(tmp_path, project_path, chapter_notes=True, notes_every=1,
+                            notes_in_index=True)
+    out = Path(files[0])
+    desc = (out.parent / f"{out.stem}.txt").read_text(encoding="utf-8")
+    index = [line for line in desc.splitlines() if line[:1].isdigit()]
+    assert len(index) == 6
+    kinds = ["note" if "Bình luận về: " in line else "chapter" for line in index]
+    assert kinds == ["chapter", "note"] * 3  # each note right after its chapter
+
+
+def test_tab_option_rewrites_rendered_descriptions(qapp, tmp_path, project_path,
+                                                   render_stubs):
+    from types import SimpleNamespace
+
+    tab, config = _tab(tmp_path)
+    assert config.video_notes_in_index is False and not tab.notes_index_check.isChecked()
+    _f, files = _run_worker(tmp_path, project_path, chapter_notes=True, notes_every=1)
+    out = Path(files[0])
+    project = NovelProject.open(project_path)
+    tab.project = project
+    window = SimpleNamespace(first_num=1, last_num=3, chapters=project.chapters())
+    plain = tab._part_segments(window, out)
+    assert len(plain) == 3 and all(s.kind == "" for s in plain)
+    tab.notes_index_check.setChecked(True)
+    listed = tab._part_segments(window, out)
+    assert [s.kind for s in listed] == ["", "note", "", "note", "", "note"]
+    assert listed[1].title.startswith("Bình luận về: ")
+    tab.project = None
+    project.close()
+    tab.shutdown()

@@ -31,12 +31,28 @@ NOTE_KIND = "note"
 NOTE_CHARS = (250, 750)
 NOTE_TARGET_SECONDS = (20, 40)
 MAX_EVERY = 50
+# How a note is titled — on screen while it plays, and as its own line in the
+# description index when the "mốc bình luận" option is on.
+NOTE_INDEX_PREFIX = "Bình luận về: "
 
 
 def note_title(first: int, last: int) -> str:
     """'Bình luận chương 5' / 'Bình luận chương 5–7' (1-based chapter numbers)."""
     span = f"{first}" if first == last else f"{first}–{last}"
     return f"Bình luận chương {span}"
+
+
+def note_index_title(group: list) -> str:
+    """'Bình luận về: Chương 5: Tên chương' (one chapter) or 'Bình luận về: Chương 5–7'."""
+    from noveltrans.tts.merge import chapter_marker_title
+
+    if len(group) == 1:
+        return NOTE_INDEX_PREFIX + chapter_marker_title(group[0])
+    return f"{NOTE_INDEX_PREFIX}Chương {group[0].index + 1}–{group[-1].index + 1}"
+
+
+def is_note_title(title: str) -> bool:
+    return (title or "").startswith(NOTE_INDEX_PREFIX)
 
 
 def note_key(first: int, last: int) -> str:
@@ -160,15 +176,38 @@ def note_segment(out_path: Path, note: Note, speaker: str = "", *, rendered: boo
                         speaker=speaker, kind=NOTE_KIND)
 
 
-def rendered_notes(out_path: Path | None) -> dict[int, float]:
-    """{last chapter number (1-based): seconds} of the notes inside the part's rendered
-    video — {} when it has none."""
+def rendered_notes(out_path: Path | None) -> dict[int, Note]:
+    """{last chapter number (1-based): Note} of the notes inside the part's rendered
+    video (their `video_seconds` is the length in it) — {} when it has none."""
     if out_path is None:
         return {}
     manifest = read_notes_manifest(out_path)
     if manifest is None or not manifest.in_video:
         return {}
-    return {n.last: n.video_seconds for n in manifest.notes if n.video_seconds > 0}
+    return {n.last: n for n in manifest.notes if n.video_seconds > 0}
+
+
+def described_segments(chapter_segments: list, chapters: list, notes: dict[int, Note], *,
+                       in_index: bool) -> list:
+    """The description's segments for a part's chapters (one segment per chapter, same
+    order as `chapters`) plus its rendered `notes`: each note as its own
+    'Bình luận về: …' line when `in_index`, else added to its chapter's time."""
+    from noveltrans.tts.merge import MergeSegment
+
+    by_number = {c.index + 1: c for c in chapters}
+    out = []
+    for seg, chapter in zip(chapter_segments, chapters, strict=True):
+        note = notes.get(chapter.index + 1)
+        if note is None:
+            out.append(seg)
+        elif in_index:
+            group = [by_number[n] for n in range(note.first, note.last + 1) if n in by_number]
+            out += [seg, MergeSegment(path="", seconds=note.video_seconds,
+                                      title=note_index_title(group or [chapter]),
+                                      kind=NOTE_KIND)]
+        else:
+            out.append(replace(seg, seconds=seg.seconds + note.video_seconds))
+    return out
 
 
 def interleave(segments: list, notes: dict[int, object], numbers: list[int]) -> list:
