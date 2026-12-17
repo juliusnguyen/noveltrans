@@ -371,7 +371,7 @@ class VideoTab(QWidget):
         self.notes_check.setChecked(self.config.video_chapter_notes)
         notes_tip = (
             "Chèn một lời bình ngắn của kênh sau mỗi N chương (độ dài chỉnh trong Cài đặt, "
-            "mặc định ~20–40 giây): cảm nhận về "
+            "mặc định ~30–45 giây): cảm nhận về "
             "diễn biến vừa nghe và một chi tiết đáng chú ý. Cùng engine AI và giọng đọc "
             "với phần giới thiệu & bình luận.\n\nNếu có bình luận cuối video thì nhóm "
             "chương cuối không có lời bình riêng. Lời bình nằm cạnh video "

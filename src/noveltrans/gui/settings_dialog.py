@@ -485,7 +485,7 @@ class SettingsDialog(QDialog):
             spin.setValue(value)
             spin.setToolTip(
                 "Thời lượng AI nhắm tới cho mỗi lời bình chương (đoạn phân tích sau mỗi N "
-                "chương). Mặc định 20–40 giây; đặt hai ô bằng nhau để nhắm một độ dài cố "
+                "chương). Mặc định 30–45 giây; đặt hai ô bằng nhau để nhắm một độ dài cố "
                 "định.\n\nĐổi mục tiêu thì lời bình do AI viết được viết lại ở lần tạo "
                 "video sau; lời bình đã sửa tay được giữ nguyên.")
         self.note_min_spin.valueChanged.connect(
@@ -493,8 +493,11 @@ class SettingsDialog(QDialog):
         self.note_max_spin.valueChanged.connect(
             lambda v: self.note_min_spin.setValue(min(v, self.note_min_spin.value())))
         note_reset = QPushButton("Mặc định")
-        note_reset.clicked.connect(lambda: (self.note_min_spin.setValue(20),
-                                            self.note_max_spin.setValue(40)))
+        from noveltrans.tts.chapter_notes import NOTE_TARGET_SECONDS
+
+        note_reset.clicked.connect(
+            lambda: (self.note_min_spin.setValue(NOTE_TARGET_SECONDS[0]),
+                     self.note_max_spin.setValue(NOTE_TARGET_SECONDS[1])))
         note_row = QHBoxLayout()
         note_row.addWidget(self.note_min_spin)
         note_row.addWidget(QLabel("đến"))

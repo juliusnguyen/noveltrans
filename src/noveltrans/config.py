@@ -1176,7 +1176,7 @@ class AppConfig:
     @property
     def video_note_seconds(self) -> tuple[int, int]:
         """(min, max) seconds the AI aims each note between chapters at (Settings).
-        Default 20–40 s; equal values ask for one length."""
+        Default 30–45 s; equal values ask for one length."""
         from noveltrans.tts.chapter_notes import NOTE_TARGET_SECONDS, clamp_target
 
         lo = self._s.value("video_note_seconds_min", NOTE_TARGET_SECONDS[0], type=int)

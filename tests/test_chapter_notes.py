@@ -24,7 +24,7 @@ from noveltrans.tts.commentary_pipeline import (
 from noveltrans.tts.merge import MergeSegment
 
 NOTE_BODY = ("Chương vừa rồi mình rất thích cách Lâm Phong giữ bình tĩnh trước sư huynh. "
-             * 4).strip()
+             * 6).strip()  # ~460 characters: inside the default 30–45 s bounds
 VOICE = "Ngọc Lan"
 
 
@@ -74,7 +74,7 @@ def test_prompt_asks_for_a_short_spoken_note():
     prompt = N.build_note_prompt(novel_title="Kiếm Lai", channel="Fox Novel",
                                  span="chương 3", digest="Chương 3: …",
                                  previous=["Chương vừa rồi mình rất"])
-    assert "chương 3" in prompt and "20–40 giây" in prompt
+    assert "chương 3" in prompt and "30–45 giây" in prompt
     assert "mở đầu khác đi" in prompt
 
 
@@ -414,7 +414,7 @@ def test_dialog_shows_a_tab_of_notes(qapp, tmp_path, project_path):
     assert dialog.tabs is not None and dialog.tabs.count() == 2
     assert [k for k, _t in dialog.note_plan] == ["note-1-1", "note-2-2"]
     assert dialog.editors["note-1-1"].toPlainText() == "Bình chương một."
-    assert "mục tiêu 20–40 giây" in dialog.notes["note-2-2"].text() or \
+    assert "mục tiêu 30–45 giây" in dialog.notes["note-2-2"].text() or \
         "Chưa có" in dialog.notes["note-2-2"].text()
     dialog.editors["note-2-2"].setPlainText("Bình chương hai.")
     dialog._save()
@@ -530,7 +530,8 @@ def test_old_manifest_reads_the_default_target(tmp_path):
     path = tmp_path / "p.notes.json"
     path.write_text(json.dumps({"version": 1, "prompt_version": 1, "notes": []}),
                     encoding="utf-8")
-    assert N.read_notes_manifest(tmp_path / "p.mp4").target == list(N.NOTE_TARGET_SECONDS)
+    # written before targets were recorded: read as what they aimed at, not the new default
+    assert N.read_notes_manifest(tmp_path / "p.mp4").target == [20, 40]
 
 
 def test_new_target_rewrites_ai_notes_but_keeps_hand_edits(project, tmp_path):
@@ -557,7 +558,7 @@ def test_config_note_seconds(tmp_path):
 
     config = AppConfig()
     config._s = QSettings(str(tmp_path / "s.ini"), QSettings.Format.IniFormat)
-    assert config.video_note_seconds == (20, 40)
+    assert config.video_note_seconds == (30, 45)
     config.video_note_seconds = (90, 30)
     assert config.video_note_seconds == (30, 90)
 

@@ -3189,7 +3189,7 @@ class VideoWorker(PausableWorker):
         chapter_notes: bool = False,
         notes_every: int = 1,
         notes_in_index: bool = False,  # each note its own line in the description index
-        notes_target: tuple[int, int] | None = None,  # (min, max) s; None → 20–40
+        notes_target: tuple[int, int] | None = None,  # (min, max) s; None → 30–45
         title_tag: str | None = None,  # VTuber stream tag; None → 【READING】, "" → none
         parent=None,
     ):

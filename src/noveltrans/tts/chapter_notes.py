@@ -1,7 +1,7 @@
 """The channel's short notes between chapters (feature 140, "Bình luận chương").
 
 Optional, off by default: after every N chapters of a part the channel says a few words
-(20–40 s by default; Settings sets the target) about what just happened — the original commentary YouTube looks for, spread
+(30–45 s by default; Settings sets the target) about what just happened — the original commentary YouTube looks for, spread
 through the video rather than only at its ends. Written by the video tab's AI engine
 from the same cached chapter summaries as the intro/outro, voiced in the part's voice,
 and rendered as an extra segment right after the group's last chapter.
@@ -28,7 +28,10 @@ PROMPT_VERSION = 1
 MANIFEST_VERSION = 1
 NOTE_KIND = "note"
 # 20-40 s at ~15 chars/s, with slack either side.
-NOTE_TARGET_SECONDS = (20, 40)  # the default target; Settings can change it
+NOTE_TARGET_SECONDS = (30, 45)  # the default target; Settings can change it
+# What notes written before the target was recorded aimed at: an old manifest reads as
+# this, so its AI notes are not taken for stale just because the default moved.
+LEGACY_TARGET_SECONDS = (20, 40)
 NOTE_SECONDS_RANGE = (5, 300)
 WORDS_PER_SECOND = 2.8  # spoken Vietnamese at speed 1.0, for the prompt's word count
 
@@ -172,7 +175,7 @@ def read_notes_manifest(out_path: Path) -> NotesManifest | None:
             notes=[Note(**{k: v for k, v in n.items() if k in Note.__dataclass_fields__})
                    for n in data.get("notes") or []],
             in_video=bool(data.get("in_video", False)),
-            target=list(clamp_target(data.get("target") or NOTE_TARGET_SECONDS)),
+            target=list(clamp_target(data.get("target") or LEGACY_TARGET_SECONDS)),
         )
     except (OSError, ValueError, TypeError, AttributeError):
         return None
