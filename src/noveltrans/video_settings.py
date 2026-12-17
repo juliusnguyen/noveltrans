@@ -61,6 +61,8 @@ WORKFLOW_KEYS: tuple[str, ...] = (
     "video_batch_size",
     "video_burn_subtitles",
     "video_commentary",
+    "video_chapter_notes",
+    "video_chapter_notes_every",
     "video_show_bars",
     "video_ai_engine",
     "video_ai_model",

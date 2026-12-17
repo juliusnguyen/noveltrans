@@ -367,6 +367,29 @@ class VideoTab(QWidget):
         self.commentary_check.toggled.connect(
             lambda on: self._save_video_setting("video_commentary", on)
         )
+        self.notes_check = QCheckBox("Bình luận chương, mỗi")
+        self.notes_check.setChecked(self.config.video_chapter_notes)
+        notes_tip = (
+            "Chèn một lời bình ngắn của kênh (~20–40 giây) sau mỗi N chương: cảm nhận về "
+            "diễn biến vừa nghe và một chi tiết đáng chú ý. Cùng engine AI và giọng đọc "
+            "với phần giới thiệu & bình luận.\n\nNếu có bình luận cuối video thì nhóm "
+            "chương cuối không có lời bình riêng. Lời bình nằm cạnh video "
+            "(.note-A-B.txt) và có thể sửa trong “Chi tiết”."
+        )
+        self.notes_check.setToolTip(notes_tip)
+        self.notes_every = QSpinBox()
+        self.notes_every.setRange(1, 50)
+        self.notes_every.setSuffix(" chương")
+        self.notes_every.setValue(self.config.video_chapter_notes_every)
+        self.notes_every.setToolTip(notes_tip)
+        self.notes_every.setEnabled(self.notes_check.isChecked())
+        self.notes_check.toggled.connect(self.notes_every.setEnabled)
+        self.notes_check.toggled.connect(
+            lambda on: self._save_video_setting("video_chapter_notes", on)
+        )
+        self.notes_every.valueChanged.connect(
+            lambda v: self._save_video_setting("video_chapter_notes_every", v)
+        )
 
         from noveltrans.tts.video import VIDEO_LAYOUTS
 
@@ -445,6 +468,8 @@ class VideoTab(QWidget):
         row.addWidget(self.burn_subs_check)
         row.addWidget(self.show_bars_check)
         row.addWidget(self.commentary_check)
+        row.addWidget(self.notes_check)
+        row.addWidget(self.notes_every)
 
         row2 = QHBoxLayout()
         row2.addWidget(QLabel("Ảnh nền:"))
@@ -2281,10 +2306,14 @@ class VideoTab(QWidget):
         With `out_path` (the part's .mp4), a video rendered with the intro and channel
         commentary (feature 140) gets them too, so the chapter timestamps keep the
         intro's offset and the index lists both."""
+        from noveltrans.tts.chapter_notes import rendered_notes
         from noveltrans.tts.merge import MergeSegment, chapter_marker_title
 
+        # the notes between chapters (if the video has them) lengthen their chapter
+        notes = rendered_notes(out_path)
         segments = [
-            MergeSegment(path="", seconds=c.audio_seconds, title=chapter_marker_title(c))
+            MergeSegment(path="", seconds=c.audio_seconds + notes.get(c.index + 1, 0.0),
+                         title=chapter_marker_title(c))
             for c in window.chapters
         ]
         intro, outro = self._part_commentary(out_path)
@@ -2416,8 +2445,11 @@ class VideoTab(QWidget):
         # A part rendered with the intro and channel commentary (feature 140): its index
         # opens with "0:00 Giới thiệu" (YouTube wants the first stamp at 0:00) and ends
         # with the commentary; the chapters start after the intro.
-        intro, outro = self._part_commentary(
-            self._part_output_path(window, whole_novel=whole_novel))
+        from noveltrans.tts.chapter_notes import rendered_notes
+
+        out_path = self._part_output_path(window, whole_novel=whole_novel)
+        intro, outro = self._part_commentary(out_path)
+        notes = rendered_notes(out_path)
         around: tuple[list, list] = ([], [])
         if intro is not None and outro is not None:
             around[0].append((_yt_timestamp(0.0), "", intro.title))
@@ -2430,7 +2462,7 @@ class VideoTab(QWidget):
             # app calls this chapter otherwise.
             numbers.append(number if number is not None else chapter.index + 1)
             rests.append(rest)
-            start += chapter.audio_seconds
+            start += chapter.audio_seconds + notes.get(chapter.index + 1, 0.0)
         if intro is not None and outro is not None:
             around[1].append((_yt_timestamp(start), "", outro.title))
 
@@ -2668,8 +2700,9 @@ class VideoTab(QWidget):
         has = any(p.is_file() for p in scripts)
         button = QPushButton("📝 Lời giới thiệu & bình luận…")
         button.setToolTip(
-            "Xem tóm tắt từng chương, đọc / sửa / viết lại lời giới thiệu và bình luận "
-            "của kênh, nghe thử bằng giọng của truyện — trước khi render.")
+            "Xem tóm tắt từng chương, đọc / sửa / viết lại lời giới thiệu, bình luận "
+            "của kênh và bình luận chương, nghe thử bằng giọng của truyện — trước khi "
+            "render.")
         def _open() -> None:
             self._open_commentary_dialog(window, part_num, whole_novel)
             desc = self._part_sidecar(window, whole_novel, ".txt")
@@ -2707,7 +2740,9 @@ class VideoTab(QWidget):
             channel=self.credit_edit.text().strip() or "Fox Novel",
             part_num=None if whole_novel else part_num,
             ai_params=self._ai_engine_params(), voice=voice,
-            tts_settings=self._commentary_tts_settings(), parent=self,
+            tts_settings=self._commentary_tts_settings(),
+            notes_every=self.notes_every.value() if self.notes_check.isChecked() else 0,
+            with_commentary=self.commentary_check.isChecked(), parent=self,
         )
         dialog.exec()
         # An edited intro changes the description's "Nội dung phần này" line of a part
@@ -3163,6 +3198,8 @@ class VideoTab(QWidget):
             self.video_batch_size.setValue(int(values["video_batch_size"]))
             self.burn_subs_check.setChecked(bool(values["video_burn_subtitles"]))
             self.commentary_check.setChecked(bool(values["video_commentary"]))
+            self.notes_check.setChecked(bool(values["video_chapter_notes"]))
+            self.notes_every.setValue(int(values["video_chapter_notes_every"]))
             self.show_bars_check.setChecked(bool(values["video_show_bars"]))
             self._set_combo(self.video_layout, values["video_layout"])
             self.video_image_edit.setText(values["video_image_path"])
@@ -4561,14 +4598,27 @@ class VideoTab(QWidget):
             voice = self.voice_combo.currentData() or self.voice_combo.currentText().strip()
         return self.commentary_check.isChecked() and voice != SOURCE_AUDIO_KEY
 
+    def _notes_on(self, voice: str | None = None) -> bool:
+        """Whether this render adds the channel's notes between chapters."""
+        if voice is None:
+            voice = self.voice_combo.currentData() or self.voice_combo.currentText().strip()
+        return self.notes_check.isChecked() and voice != SOURCE_AUDIO_KEY
+
     def _commentary_note(self) -> str:
-        """The confirm dialogs' line about the intro and commentary, or ""."""
-        if not self._commentary_on():
-            return ""
-        return (
-            "\nMỗi phần có thêm lời giới thiệu (~30–60 giây) ở đầu và bình luận của kênh "
-            "(~2–3 phút) ở cuối — AI viết và đọc trước khi render (thêm vài phút mỗi phần)."
-        )
+        """The confirm dialogs' line about the intro, commentary and notes, or ""."""
+        lines = []
+        if self._commentary_on():
+            lines.append(
+                "\nMỗi phần có thêm lời giới thiệu (~30–60 giây) ở đầu và bình luận của "
+                "kênh (~2–3 phút) ở cuối — AI viết và đọc trước khi render (thêm vài phút "
+                "mỗi phần)."
+            )
+        if self._notes_on():
+            lines.append(
+                f"\nSau mỗi {self.notes_every.value()} chương có một lời bình ngắn của "
+                "kênh (~20–40 giây), AI viết và đọc trước khi render."
+            )
+        return "".join(lines)
 
     def _commentary_problem(self) -> str:
         """Why the intro and commentary can't be written with the chosen AI engine, or ""."""
@@ -4580,7 +4630,7 @@ class VideoTab(QWidget):
         return (
             "Lời giới thiệu và bình luận của kênh cần một engine AI biết viết (CLI Agent, "
             "Claude hoặc LM Studio). Hãy chọn engine đó ở mục “AI” của tab Video, hoặc bỏ "
-            "chọn “Giới thiệu & bình luận”."
+            "chọn “Giới thiệu & bình luận” và “Bình luận chương”."
         )
 
     def _commentary_tts_settings(self) -> dict:
@@ -4622,7 +4672,8 @@ class VideoTab(QWidget):
         font_family = video_font(font_key)["family"]
         tags = self.tags_edit.toPlainText().strip()
         commentary = self._commentary_on(voice)
-        if commentary and (problem := self._commentary_problem()):
+        notes = self._notes_on(voice)
+        if (commentary or notes) and (problem := self._commentary_problem()):
             QMessageBox.warning(self, "Chưa chọn engine AI", problem)
             return
 
@@ -4666,8 +4717,10 @@ class VideoTab(QWidget):
             thumb_image_path=self.thumb_image_edit.text().strip(),
             tags=tags,
             commentary=commentary,
-            ai_params=self._ai_engine_params() if commentary else None,
-            tts_settings=self._commentary_tts_settings() if commentary else None,
+            ai_params=self._ai_engine_params() if commentary or notes else None,
+            tts_settings=self._commentary_tts_settings() if commentary or notes else None,
+            chapter_notes=notes,
+            notes_every=self.notes_every.value(),
         )
         self._video_worker.progress.connect(self._on_video_progress)
         self._video_worker.file_done.connect(self._on_video_file_done)

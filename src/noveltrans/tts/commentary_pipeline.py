@@ -55,9 +55,19 @@ def summarise_chapters(project, chapters, *, novel_title: str, complete: Complet
                        engine_label: str = "", refresh: set[int] = frozenset()
                        ) -> list[tuple[str, str]]:
     """[(chapter label, summary)] for `chapters`, from the DB cache or the LLM."""
+    return [(label, summary) for _idx, label, summary in summarise_indexed(
+        project, chapters, novel_title=novel_title, complete=complete, progress=progress,
+        cancelled=cancelled, engine_label=engine_label, refresh=refresh)]
+
+
+def summarise_indexed(project, chapters, *, novel_title: str, complete: Complete,
+                      progress: Callable[[str], None], cancelled: Callable[[], bool],
+                      engine_label: str = "", refresh: set[int] = frozenset()
+                      ) -> list[tuple[int, str, str]]:
+    """[(chapter idx, label, summary)] — chapters that failed are left out."""
     from noveltrans.models import AUDIO_SOURCE_ORIGINAL
 
-    out: list[tuple[str, str]] = []
+    out: list[tuple[int, str, str]] = []
     failed = 0
     for n, chapter in enumerate(chapters, 1):
         if cancelled():
@@ -81,7 +91,7 @@ def summarise_chapters(project, chapters, *, novel_title: str, complete: Complet
                 failed += 1
                 continue
             project.save_chapter_summary(key, C.PROMPT_VERSION, summary, engine_label)
-        out.append((label, summary))
+        out.append((chapter.index, label, summary))
     if not out or failed > MAX_FAILED_SHARE * len(chapters):
         raise CommentaryError(
             f"AI không tóm tắt được {failed}/{len(chapters)} chương — kiểm tra engine AI.")
@@ -287,3 +297,147 @@ def make_narrator(engine, settings: dict, cancelled: Callable[[], bool]) -> Narr
         return seconds
 
     return narrate
+
+
+# ------------------------------------------------------------------ notes between chapters
+
+
+def plan_part_notes(chapters, out_path: Path, *, every: int, skip_last: bool,
+                    rewrite: tuple[str, ...] = ()):
+    """(manifest, [(note, chapter group, source hash)] still to be written) — no AI. The
+    manifest lists the part's notes for `every`, carrying over each one's hashes and
+    audio; a note to be written keeps its old source hash until it is, so a run that
+    fails halfway does not make a stale note look current."""
+    from noveltrans.tts import chapter_notes as N
+
+    out_path = Path(out_path)
+    chapters = list(chapters)
+    old = N.read_notes_manifest(out_path) or N.NotesManifest()
+    old_by_key = {n.key: n for n in old.notes}
+    manifest = N.NotesManifest(every=every, in_video=old.in_video)
+    pending = []
+    for group in N.plan_groups(chapters, every, skip_last=skip_last):
+        first, last = group[0].index + 1, group[-1].index + 1
+        src = C.source_hash([c.audio_fingerprint() for c in group])
+        prev = old_by_key.get(N.note_key(first, last))
+        note = N.Note(first=first, last=last, title=N.note_title(first, last), source_hash=src)
+        if prev is not None:
+            note.generated_hash, note.audio = prev.generated_hash, prev.audio
+            note.audio_key, note.seconds = prev.audio_key, prev.seconds
+            note.video_seconds = prev.video_seconds
+        text = N.read_note_text(out_path, note)
+        edited = bool(text) and C.sha1(text) != note.generated_hash
+        fresh = (prev is not None and prev.source_hash == src
+                 and old.prompt_version == N.PROMPT_VERSION)
+        if note.key in rewrite or not text or not (edited or fresh):
+            note.source_hash = prev.source_hash if prev is not None else ""
+            pending.append((note, group, src))
+        manifest.notes.append(note)
+    return manifest, pending
+
+
+def write_part_notes(
+    project, chapters, out_path: Path, *, every: int, skip_last: bool, novel_title: str,
+    channel: str, complete: Complete,
+    progress: Callable[[str], None] = lambda _m: None,
+    cancelled: Callable[[], bool] = lambda: False,
+    engine_label: str = "", rewrite: tuple[str, ...] = (),
+) -> list:
+    """Write (or keep) the part's notes between chapters; no audio. Returns the
+    manifest's `Note`s in order. Same rules as the intro/outro: a hand-edited note is
+    kept, an AI one is rewritten when its chapters' text changed, `rewrite` (note keys)
+    forces it."""
+    from noveltrans.tts import chapter_notes as N
+
+    out_path = Path(out_path)
+    chapters = list(chapters)
+    manifest, pending = plan_part_notes(chapters, out_path, every=every,
+                                        skip_last=skip_last, rewrite=rewrite)
+    if pending:
+        summaries = {idx: summary for idx, _label, summary in summarise_indexed(
+            project, chapters, novel_title=novel_title, complete=complete,
+            progress=progress, cancelled=cancelled, engine_label=engine_label)}
+        waiting = {note.key for note, _group, _src in pending}
+        previous = [N.opening_words(N.read_note_text(out_path, n)) for n in manifest.notes
+                    if n.key not in waiting]
+        for n, (note, group, src) in enumerate(pending, 1):
+            if cancelled():
+                raise CommentaryError("Đã dừng theo yêu cầu.")
+            lines = [f"{_label(c)}: {summaries[c.index]}" for c in group
+                     if summaries.get(c.index)]
+            if not lines:
+                raise CommentaryError(f"Chưa tóm tắt được {note.title.lower()}.")
+            span = (f"chương {note.first}" if note.first == note.last
+                    else f"chương {note.first} đến chương {note.last}")
+            progress(f"✍️ Viết {note.title.lower()} ({n}/{len(pending)})…")
+            text = _ask(complete, N.build_note_prompt(
+                novel_title=novel_title, channel=channel, span=span,
+                digest="\n".join(lines), previous=previous[-3:]),
+                C.clean_script, lambda s: C.validate_script(s, N.NOTE_CHARS),
+                note.title.lower())
+            previous.append(N.opening_words(text))
+            path = N.script_path(out_path, note)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text + "\n", encoding="utf-8")
+            note.generated_hash, note.source_hash = C.sha1(text), src
+            N.write_notes_manifest(out_path, manifest)  # a later failure keeps this one
+    N.write_notes_manifest(out_path, manifest)
+    return manifest.notes
+
+
+def _label(chapter) -> str:
+    title, _text = chapter.audio_source_text()
+    return title or f"Chương {chapter.index + 1}"
+
+
+def narrate_notes(out_path: Path, *, voice: str, audio_settings: dict, narrate: Narrate,
+                  progress: Callable[[str], None] = lambda _m: None,
+                  cancelled: Callable[[], bool] = lambda: False,
+                  only: tuple[str, ...] = ()) -> None:
+    """Voice every note (or the keys in `only`) whose audio is missing or stale."""
+    from noveltrans.tts import chapter_notes as N
+
+    out_path = Path(out_path)
+    manifest = N.read_notes_manifest(out_path)
+    if manifest is None:
+        return
+    for note in manifest.notes:
+        if only and note.key not in only:
+            continue
+        if cancelled():
+            raise CommentaryError("Đã dừng theo yêu cầu.")
+        text = N.read_note_text(out_path, note)
+        if not text:
+            raise CommentaryError(f"Chưa có {note.title.lower()} để đọc.")
+        akey = C.audio_key(text, voice, audio_settings)
+        wav = N.wav_path(out_path, note)
+        if note.audio_key == akey and wav.is_file() and note.seconds > 0:
+            continue
+        progress(f"🎙️ Đọc {note.title.lower()}…")
+        try:
+            seconds = narrate(text, wav)
+        except NovelTransError as exc:
+            raise CommentaryError(f"Không đọc được {note.title.lower()}: {exc}") from exc
+        note.audio, note.audio_key, note.seconds = wav.name, akey, round(float(seconds), 3)
+        N.write_notes_manifest(out_path, manifest)
+
+
+def prepare_part_notes(
+    project, chapters, out_path: Path, *, every: int, skip_last: bool, novel_title: str,
+    channel: str, voice: str, audio_settings: dict, complete: Complete, narrate: Narrate,
+    progress: Callable[[str], None] = lambda _m: None,
+    cancelled: Callable[[], bool] = lambda: False, engine_label: str = "",
+) -> dict[int, object]:
+    """Make (or reuse) the part's notes; returns {last chapter number: MergeSegment}."""
+    from noveltrans.tts import chapter_notes as N
+
+    notes = write_part_notes(
+        project, chapters, out_path, every=every, skip_last=skip_last,
+        novel_title=novel_title, channel=channel, complete=complete, progress=progress,
+        cancelled=cancelled, engine_label=engine_label)
+    narrate_notes(out_path, voice=voice, audio_settings=audio_settings, narrate=narrate,
+                  progress=progress, cancelled=cancelled)
+    manifest = N.read_notes_manifest(out_path)
+    by_key = {n.key: n for n in (manifest.notes if manifest else [])}
+    return {n.last: N.note_segment(out_path, by_key[n.key], speaker=channel)
+            for n in notes if n.key in by_key}

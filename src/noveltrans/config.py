@@ -1126,6 +1126,25 @@ class AppConfig:
         self._s.setValue("video_commentary", bool(value))
 
     @property
+    def video_chapter_notes(self) -> bool:
+        """Add the channel's short note (20–40 s) after every few chapters. Off by
+        default."""
+        return self._s.value("video_chapter_notes", False, type=bool)
+
+    @video_chapter_notes.setter
+    def video_chapter_notes(self, value: bool) -> None:
+        self._s.setValue("video_chapter_notes", bool(value))
+
+    @property
+    def video_chapter_notes_every(self) -> int:
+        """How many chapters each note between chapters follows (1–50)."""
+        return max(1, min(50, self._s.value("video_chapter_notes_every", 1, type=int)))
+
+    @video_chapter_notes_every.setter
+    def video_chapter_notes_every(self, value: int) -> None:
+        self._s.setValue("video_chapter_notes_every", max(1, min(50, int(value))))
+
+    @property
     def video_show_bars(self) -> bool:
         """Draw the audio-driven "sound bars" in the player.
 

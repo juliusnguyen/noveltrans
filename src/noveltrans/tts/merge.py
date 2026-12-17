@@ -245,6 +245,9 @@ class MergeSegment:
     # Who is speaking, for the VTuber chat: "" = the narration (random viewer names);
     # the channel's name on the intro/commentary segments (feature 140).
     speaker: str = ""
+    # "" = a chapter (or the intro/outro); "note" = the channel's short note between
+    # chapters, folded into the chapter before it in the description index.
+    kind: str = ""
 
 
 def build_chapter_metadata(segments: list[MergeSegment]) -> str:

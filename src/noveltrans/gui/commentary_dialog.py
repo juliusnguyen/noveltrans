@@ -1,4 +1,5 @@
-"""Preview and edit a video part's intro and channel commentary before rendering (140).
+"""Preview and edit a video part's intro, channel commentary and notes between chapters
+before rendering (140).
 
 Shows the cached chapter summaries the AI works from, both scripts in editors (with a
 length estimate against the 30–60 s / 2–3 min targets), and lets the user write them
@@ -22,13 +23,16 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
     QSplitter,
+    QTabWidget,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
+from noveltrans.tts import chapter_notes as N
 from noveltrans.tts import commentary as C
 from noveltrans.tts.commentary_pipeline import cached_summaries, read_scripts, save_script
 
@@ -54,7 +58,8 @@ class CommentaryDialog(QDialog):
 
     def __init__(self, project, chapters, out_path: Path, *, title: str, novel_title: str,
                  channel: str, part_num: int | None, ai_params: dict, voice: str,
-                 tts_settings: dict, parent=None):
+                 tts_settings: dict, notes_every: int = 0, with_commentary: bool = True,
+                 parent=None):
         super().__init__(parent)
         self.setWindowTitle(f"Lời giới thiệu & bình luận — {title}")
         self.resize(1100, 760)
@@ -67,6 +72,16 @@ class CommentaryDialog(QDialog):
         self.ai_params = ai_params
         self.voice = voice
         self.tts_settings = tts_settings
+        # the notes between chapters (0 = option off): the same groups the render plans
+        self.notes_every = int(notes_every or 0)
+        self.with_commentary = with_commentary
+        self.notes_skip_last = with_commentary
+        self.note_plan = [
+            (N.note_key(g[0].index + 1, g[-1].index + 1),
+             N.note_title(g[0].index + 1, g[-1].index + 1))
+            for g in N.plan_groups(self.chapters, self.notes_every,
+                                   skip_last=self.notes_skip_last)
+        ] if self.notes_every else []
         self._worker = None
         self._closing = False
         self._saved: dict[str, str] = {}
@@ -102,34 +117,36 @@ class CommentaryDialog(QDialog):
         left_layout.addWidget(self.resummarise_button)
 
         # -- editors
-        right = QWidget()
-        right_layout = QVBoxLayout(right)
-        right_layout.setContentsMargins(0, 0, 0, 0)
         self.editors: dict[str, QPlainTextEdit] = {}
         self.notes: dict[str, QLabel] = {}
+        self.targets: dict[str, tuple[int, int]] = {}
         self.rewrite_buttons: dict[str, QPushButton] = {}
         self.listen_buttons: dict[str, QPushButton] = {}
+        pieces = QWidget()
+        pieces_layout = QVBoxLayout(pieces)
+        pieces_layout.setContentsMargins(0, 0, 0, 0)
         for key, heading, target in PIECES:
-            edit = QPlainTextEdit()
-            note = QLabel("")
-            rewrite = QPushButton("✨ Viết lại")
-            rewrite.setToolTip("Nhờ AI viết lại đoạn này từ các bản tóm tắt.")
-            rewrite.clicked.connect(lambda _=False, k=key: self._run_scripts(rewrite=(k,)))
-            listen = QPushButton("🔊 Nghe thử")
-            listen.setToolTip("Lưu rồi đọc đoạn này bằng giọng của truyện (lần đầu phải "
-                              "tải model giọng, mất một lúc).")
-            listen.clicked.connect(lambda _=False, k=key: self._listen(k))
-            edit.textChanged.connect(
-                lambda k=key, t=target: self._on_text_changed(k, t))
-            row = QHBoxLayout()
-            row.addWidget(note, 1)
-            row.addWidget(rewrite)
-            row.addWidget(listen)
-            right_layout.addWidget(QLabel(f"<b>{heading}</b>"))
-            right_layout.addWidget(edit, 1 if key == "intro" else 2)
-            right_layout.addLayout(row)
-            self.editors[key], self.notes[key] = edit, note
-            self.rewrite_buttons[key], self.listen_buttons[key] = rewrite, listen
+            self._add_editor(pieces_layout, key, heading, target,
+                             stretch=1 if key == "intro" else 2)
+        if self.note_plan:
+            notes_box = QWidget()
+            notes_layout = QVBoxLayout(notes_box)
+            for key, heading in self.note_plan:
+                self._add_editor(notes_layout, key, heading, N.NOTE_TARGET_SECONDS,
+                                 height=130)
+            notes_layout.addStretch(1)
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setWidget(notes_box)
+            right = QTabWidget()
+            right.addTab(pieces, "Giới thiệu & bình luận cuối")
+            right.addTab(scroll, f"Bình luận chương ({len(self.note_plan)})")
+            if not self.with_commentary:
+                right.setCurrentIndex(1)
+            self.tabs = right
+        else:
+            right = pieces
+            self.tabs = None
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.addWidget(left)
@@ -168,6 +185,30 @@ class CommentaryDialog(QDialog):
         self._load_scripts()
         self._update_state()
 
+    def _add_editor(self, layout, key: str, heading: str, target, *, stretch: int = 0,
+                    height: int | None = None) -> None:
+        edit = QPlainTextEdit()
+        if height:
+            edit.setMinimumHeight(height)
+        note = QLabel("")
+        rewrite = QPushButton("✨ Viết lại")
+        rewrite.setToolTip("Nhờ AI viết lại đoạn này từ các bản tóm tắt.")
+        rewrite.clicked.connect(lambda _=False, k=key: self._run_scripts(rewrite=(k,)))
+        listen = QPushButton("🔊 Nghe thử")
+        listen.setToolTip("Lưu rồi đọc đoạn này bằng giọng của truyện (lần đầu phải "
+                          "tải model giọng, mất một lúc).")
+        listen.clicked.connect(lambda _=False, k=key: self._listen(k))
+        edit.textChanged.connect(lambda k=key, t=target: self._on_text_changed(k, t))
+        row = QHBoxLayout()
+        row.addWidget(note, 1)
+        row.addWidget(rewrite)
+        row.addWidget(listen)
+        layout.addWidget(QLabel(f"<b>{heading}</b>"))
+        layout.addWidget(edit, stretch)
+        layout.addLayout(row)
+        self.editors[key], self.notes[key], self.targets[key] = edit, note, target
+        self.rewrite_buttons[key], self.listen_buttons[key] = rewrite, listen
+
     # ------------------------------------------------------------------ state
 
     def _load_summaries(self) -> None:
@@ -183,6 +224,9 @@ class CommentaryDialog(QDialog):
 
     def _load_scripts(self) -> None:
         scripts = read_scripts(self.out_path)
+        for key, _heading in self.note_plan:
+            path = C.sidecar(self.out_path, f".{key}.txt")
+            scripts[key] = path.read_text(encoding="utf-8").strip() if path.is_file() else ""
         self._saved = dict(scripts)
         for key, edit in self.editors.items():
             edit.setPlainText(scripts[key])
@@ -219,7 +263,7 @@ class CommentaryDialog(QDialog):
             if text and self._dirty(key):
                 save_script(self.out_path, key, text)
                 self._saved[key] = text
-        for key, _heading, target in PIECES:
+        for key, target in self.targets.items():
             self._on_text_changed(key, target)
         self.status.setText("✅ Đã lưu — lần “Tạo video” tới sẽ dùng đúng nội dung này.")
         return True
@@ -237,6 +281,8 @@ class CommentaryDialog(QDialog):
         return dict(
             novel_title=self.novel_title, channel=self.channel, part_num=self.part_num,
             ai_params=self.ai_params, voice=self.voice, tts_settings=self.tts_settings,
+            with_commentary=self.with_commentary, notes_every=self.notes_every,
+            notes_skip_last=self.notes_skip_last,
         )
 
     def _run_scripts(self, rewrite: tuple[str, ...] = (), refresh: tuple[int, ...] = ()) -> None:
@@ -284,7 +330,7 @@ class CommentaryDialog(QDialog):
         if self._dirty(key):
             save_script(self.out_path, key, text)
             self._saved[key] = text
-            self._on_text_changed(key, dict((k, t) for k, _h, t in PIECES)[key])
+            self._on_text_changed(key, self.targets[key])
         self.status.setText("🎙️ Đang đọc…")
         worker = CommentaryPreviewWorker(
             self.project.path, [c.index for c in self.chapters], self.out_path,
@@ -297,9 +343,10 @@ class CommentaryDialog(QDialog):
 
     def _on_scripts_ready(self, scripts: dict) -> None:
         self._load_summaries()
-        self._saved = {k: (v or "").strip() for k, v in scripts.items()}
-        for key, edit in self.editors.items():
-            edit.setPlainText(self._saved.get(key, ""))
+        for key, text in scripts.items():
+            if key in self.editors:
+                self._saved[key] = (text or "").strip()
+                self.editors[key].setPlainText(self._saved[key])
         self.status.setText("✅ Xong. Đọc lại, sửa nếu cần rồi bấm Lưu, hoặc “🔊 Nghe thử”.")
 
     def _on_audio_ready(self, key: str, wav: str) -> None:

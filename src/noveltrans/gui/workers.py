@@ -2935,7 +2935,7 @@ def commentary_translator(ai_params: dict):
     params = dict(ai_params or {})
     engine_name = params.pop("engine_name", "")
     hint = ("— chọn engine AI (CLI Agent, Claude hoặc LM Studio) ở đầu tab Video, "
-            "hoặc bỏ chọn “Giới thiệu & bình luận”.")
+            "hoặc bỏ chọn “Giới thiệu & bình luận” và “Bình luận chương”.")
     if not engine_name:
         raise CommentaryError(f"Chưa chọn engine AI để viết lời giới thiệu và bình luận {hint}")
     translator = get_translator(engine_name, **params)
@@ -3002,8 +3002,15 @@ class CommentaryPreviewWorker(QThread):
                  job: str, novel_title: str, channel: str, part_num: int | None,
                  ai_params: dict | None = None, voice: str = "",
                  tts_settings: dict | None = None, rewrite: tuple[str, ...] = (),
-                 refresh_chapters: tuple[int, ...] = (), key: str = "", parent=None):
+                 refresh_chapters: tuple[int, ...] = (), key: str = "",
+                 with_commentary: bool = True, notes_every: int = 0,
+                 notes_skip_last: bool = False, parent=None):
         super().__init__(parent)
+        # what "scripts" writes: the intro/outro (unless off — a rewrite of one still
+        # does), and the notes between chapters when `notes_every` > 0
+        self.with_commentary = with_commentary
+        self.notes_every = int(notes_every or 0)
+        self.notes_skip_last = notes_skip_last
         self.project_path = Path(project_path)
         self.chapter_indices = list(chapter_indices)
         self.out_path = Path(out_path)
@@ -3022,37 +3029,84 @@ class CommentaryPreviewWorker(QThread):
     def cancel(self) -> None:
         self._cancelled = True
 
+    def _chapters(self, project) -> list:
+        return [c for c in (project.chapter(i) for i in self.chapter_indices) if c]
+
+    def _narrate(self) -> None:
+        from noveltrans.tts import chapter_notes as N
+        from noveltrans.tts.commentary_pipeline import (
+            narrate_notes,
+            narrate_piece,
+            plan_part_notes,
+        )
+
+        narrator = LazyNarrator(self.voice, self.tts_settings,
+                                lambda: self._cancelled, self.progress.emit)
+        try:
+            if self.key.startswith("note-"):
+                project = NovelProject.open(self.project_path)
+                try:
+                    manifest, _pending = plan_part_notes(
+                        self._chapters(project), self.out_path,
+                        every=self.notes_every or 1, skip_last=self.notes_skip_last)
+                finally:
+                    project.close()
+                N.write_notes_manifest(self.out_path, manifest)
+                narrate_notes(self.out_path, voice=self.voice,
+                              audio_settings=narrator.audio_settings,
+                              narrate=narrator.narrate, progress=self.progress.emit,
+                              cancelled=lambda: self._cancelled, only=(self.key,))
+                wav = N.sidecar_wav(self.out_path, self.key)
+            else:
+                wav = narrate_piece(
+                    self.out_path, self.key, voice=self.voice,
+                    audio_settings=narrator.audio_settings,
+                    narrate=narrator.narrate, progress=self.progress.emit)
+        finally:
+            narrator.release()
+        self.audio_ready.emit(self.key, str(wav))
+
     def run(self) -> None:
-        from noveltrans.tts.commentary_pipeline import narrate_piece, write_part_scripts
+        from noveltrans.tts import chapter_notes as N
+        from noveltrans.tts.commentary_pipeline import (
+            read_scripts,
+            summarise_chapters,
+            write_part_notes,
+            write_part_scripts,
+        )
 
         try:
             if self.job == "narrate":
-                narrator = LazyNarrator(self.voice, self.tts_settings,
-                                        lambda: self._cancelled, self.progress.emit)
-                try:
-                    wav = narrate_piece(
-                        self.out_path, self.key, voice=self.voice,
-                        audio_settings=narrator.audio_settings,
-                        narrate=narrator.narrate, progress=self.progress.emit)
-                finally:
-                    narrator.release()
-                self.audio_ready.emit(self.key, str(wav))
+                self._narrate()
                 return
             translator, engine_name, model = commentary_translator(self.ai_params)
             project = NovelProject.open(self.project_path)
             try:
-                chapters = [c for c in (project.chapter(i) for i in self.chapter_indices) if c]
+                chapters = self._chapters(project)
                 if not chapters:
                     self.failed.emit("Phần này không còn chương nào.")
                     return
-                scripts = write_part_scripts(
-                    project, chapters, self.out_path, novel_title=self.novel_title,
-                    channel=self.channel, part_num=self.part_num,
-                    complete=translator.complete, progress=self.progress.emit,
-                    cancelled=lambda: self._cancelled, engine_label=engine_name,
-                    model_label=model, rewrite=self.rewrite,
-                    refresh_chapters=self.refresh_chapters,
-                )
+                common = dict(novel_title=self.novel_title, complete=translator.complete,
+                              progress=self.progress.emit,
+                              cancelled=lambda: self._cancelled, engine_label=engine_name)
+                pieces = tuple(k for k in self.rewrite if k in ("intro", "outro"))
+                if self.with_commentary or pieces:
+                    scripts = write_part_scripts(
+                        project, chapters, self.out_path, channel=self.channel,
+                        part_num=self.part_num, model_label=model, rewrite=pieces,
+                        refresh_chapters=self.refresh_chapters, **common)
+                else:
+                    if self.refresh_chapters:
+                        summarise_chapters(project, chapters,
+                                           refresh=set(self.refresh_chapters), **common)
+                    scripts = read_scripts(self.out_path)
+                if self.notes_every > 0:
+                    for note in write_part_notes(
+                            project, chapters, self.out_path, every=self.notes_every,
+                            skip_last=self.notes_skip_last, channel=self.channel,
+                            rewrite=tuple(k for k in self.rewrite if k.startswith("note-")),
+                            **common):
+                        scripts[note.key] = N.read_note_text(self.out_path, note)
             finally:
                 project.close()
             self.scripts_ready.emit(scripts)
@@ -3129,11 +3183,17 @@ class VideoWorker(PausableWorker):
         commentary: bool = False,
         ai_params: dict | None = None,
         tts_settings: dict | None = None,
+        # the channel's short note after every `notes_every` chapters (same AI engine and
+        # voice as the commentary; off by default)
+        chapter_notes: bool = False,
+        notes_every: int = 1,
         parent=None,
     ):
         super().__init__(parent)
         self.qr_overlay = qr_overlay
         self.commentary = commentary
+        self.chapter_notes = chapter_notes
+        self.notes_every = max(1, int(notes_every or 1))
         self.ai_params = dict(ai_params or {})
         self.tts_settings = dict(tts_settings or {})
         self.project_path = Path(project_path)
@@ -3381,9 +3441,11 @@ class VideoWorker(PausableWorker):
                 jobs.append((i, window, segments, name, out_path, part_num))
 
             commentary: dict = {}
-            if self.commentary and not self.source_audio and jobs:
+            notes: dict = {}
+            if (self.commentary or self.chapter_notes) and not self.source_audio and jobs:
                 try:
-                    commentary = self._prepare_commentary(project, jobs, novel_title, total)
+                    commentary, notes = self._prepare_commentary(
+                        project, jobs, novel_title, total)
                 except NovelTransError as exc:
                     self.failed.emit(str(exc))
                     return
@@ -3395,6 +3457,13 @@ class VideoWorker(PausableWorker):
                     if self._checkpoint():
                         break
                     self.progress.emit(i, total, name)
+                    part_notes = notes.get(out_path) or {}
+                    if part_notes:
+                        from noveltrans.tts.chapter_notes import interleave
+
+                        numbers = [c.index + 1 for c in window.chapters
+                                   if (self.project_path / c.audio_path).is_file()]
+                        segments = interleave(segments, part_notes, numbers)
                     intro, outro = commentary.get(out_path, (None, None))
                     if intro is not None and outro is not None:
                         segments = [intro, *segments, outro]
@@ -3422,9 +3491,11 @@ class VideoWorker(PausableWorker):
                             fit_video_description, video_font, render_thumbnail,
                             with_commentary=intro is not None,
                         )
+                        from noveltrans.tts.chapter_notes import set_notes_in_video
                         from noveltrans.tts.commentary import set_in_video
 
                         set_in_video(out_path, intro is not None)
+                        set_notes_in_video(out_path, bool(part_notes))
                         # The inserted chapters this render actually included are no
                         # longer missing from the video.
                         clear_rendered(out_path, {
@@ -3445,12 +3516,18 @@ class VideoWorker(PausableWorker):
         finally:
             project.close()
 
-    def _prepare_commentary(self, project, jobs, novel_title: str, total: int) -> dict:
-        """{out_path: (intro, outro)} for every planned part (feature 140): AI-written
-        scripts, voiced in the part's voice. Raises NovelTransError (a clear message) when
+    def _prepare_commentary(self, project, jobs, novel_title: str, total: int
+                            ) -> tuple[dict, dict]:
+        """({out_path: (intro, outro)}, {out_path: {chapter number: note segment}}) for
+        every planned part (feature 140): AI-written scripts, voiced in the part's voice
+        — each only when its option is on. Raises NovelTransError (a clear message) when
         the AI engine or the voice cannot do it — a part without commentary is exactly
         what YouTube flags, so it is not silently rendered without."""
-        from noveltrans.tts.commentary_pipeline import CommentaryError, prepare_part_commentary
+        from noveltrans.tts.commentary_pipeline import (
+            CommentaryError,
+            prepare_part_commentary,
+            prepare_part_notes,
+        )
 
         translator, engine_name, model = commentary_translator(self.ai_params)
         narrator = LazyNarrator(
@@ -3461,6 +3538,7 @@ class VideoWorker(PausableWorker):
         narrate = narrator.narrate
         channel = self.credit or "Fox Novel"
         out: dict = {}
+        notes: dict = {}
         try:
             for i, window, _segments, name, out_path, part_num in jobs:
                 if self._checkpoint():
@@ -3468,17 +3546,18 @@ class VideoWorker(PausableWorker):
                 label = f"Phần {part_num}" if part_num else "Toàn bộ"
                 chapters = [c for c in window.chapters
                             if (self.project_path / c.audio_path).is_file()]
+                def progress(m: str, i=i, label=label) -> None:
+                    self.progress.emit(i, total, f"{label} — {m}")
                 try:
-                    out[out_path] = prepare_part_commentary(
-                        project, chapters, out_path,
-                        novel_title=novel_title, channel=channel, part_num=part_num,
-                        voice=self.voice, audio_settings=audio_settings,
-                        complete=translator.complete, narrate=narrate,
-                        progress=lambda m, i=i, label=label: self.progress.emit(
-                            i, total, f"{label} — {m}"),
-                        cancelled=lambda: self._cancelled,
-                        engine_label=engine_name, model_label=model,
-                    )
+                    if self.commentary:
+                        out[out_path] = prepare_part_commentary(
+                            project, chapters, out_path,
+                            novel_title=novel_title, channel=channel, part_num=part_num,
+                            voice=self.voice, audio_settings=audio_settings,
+                            complete=translator.complete, narrate=narrate,
+                            progress=progress, cancelled=lambda: self._cancelled,
+                            engine_label=engine_name, model_label=model,
+                        )
                 except CommentaryError as exc:
                     if self._cancelled:
                         break
@@ -3487,9 +3566,26 @@ class VideoWorker(PausableWorker):
                         "— kiểm tra engine AI, hoặc bỏ chọn “Giới thiệu & bình luận” "
                         "để render không có."
                     ) from exc
+                try:
+                    if self.chapter_notes:
+                        notes[out_path] = prepare_part_notes(
+                            project, chapters, out_path, every=self.notes_every,
+                            skip_last=self.commentary, novel_title=novel_title,
+                            channel=channel, voice=self.voice,
+                            audio_settings=audio_settings, complete=translator.complete,
+                            narrate=narrate, progress=progress,
+                            cancelled=lambda: self._cancelled, engine_label=engine_name,
+                        )
+                except CommentaryError as exc:
+                    if self._cancelled:
+                        break
+                    raise CommentaryError(
+                        f"Không tạo được bình luận chương cho {label}: {exc} — kiểm tra "
+                        "engine AI, hoặc bỏ chọn “Bình luận chương” để render không có."
+                    ) from exc
         finally:
             narrator.release()  # free the voice model (~330 MB) before the encodes
-        return out
+        return out, notes
 
     def _write_metadata(
         self, project, out_path, novel_title, segments, part_num, font_dir,
@@ -3512,7 +3608,10 @@ class VideoWorker(PausableWorker):
         def sidecar(ext: str) -> Path:
             return out_path.parent / (out_path.stem + ext)
 
-        timed = with_real_durations(segments)
+        from noveltrans.tts.chapter_notes import fold_notes
+
+        # the notes between chapters are not index entries: their time joins the chapter
+        timed = fold_notes(with_real_durations(segments))
         overview = ""
         if with_commentary:
             from noveltrans.tts.commentary import read_manifest
