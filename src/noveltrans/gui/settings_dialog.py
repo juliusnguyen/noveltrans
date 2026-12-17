@@ -453,12 +453,26 @@ class SettingsDialog(QDialog):
         # Video: a donation QR card drawn beside the logo on every rendered video.
         self.qr_image_edit = QLineEdit(config.video_qr_image)
         self.qr_image_edit.setPlaceholderText("Chưa đặt — video không có mã QR")
+        self.title_tag_edit = QLineEdit(config.video_title_tag)
+        self.title_tag_edit.setPlaceholderText("Để trống = không có tiền tố")
+        self.title_tag_edit.setToolTip(
+            "Chữ đứng trước tên truyện ở video bố cục VTuber — cả trên video lẫn tiêu đề "
+            "YouTube. Mặc định 【READING】.\n\nViết trong 【 】 thì ngoặc được vẽ như mặc "
+            "định; chữ khác hiện nguyên văn (font video không có emoji). Áp dụng cho video "
+            "tạo / tạo lại sau khi đổi."
+        )
         qr_browse = QPushButton("Chọn…")
         qr_browse.clicked.connect(self._browse_qr_image)
         qr_row = QHBoxLayout()
         qr_row.addWidget(self.qr_image_edit, stretch=1)
         qr_row.addWidget(qr_browse)
         form.addRow("Ảnh mã QR (video):", qr_row)
+        tag_reset = QPushButton("Mặc định")
+        tag_reset.clicked.connect(lambda: self.title_tag_edit.setText("【READING】"))
+        tag_row = QHBoxLayout()
+        tag_row.addWidget(self.title_tag_edit, stretch=1)
+        tag_row.addWidget(tag_reset)
+        form.addRow("Tiền tố tiêu đề (VTuber):", tag_row)
 
         self.qr_bank_edit = QLineEdit(config.video_qr_bank)
         self.qr_bank_edit.setPlaceholderText("VD: TECHCOMBANK")
@@ -944,6 +958,8 @@ class SettingsDialog(QDialog):
     def accept(self) -> None:
         self.config.video_qr_image = self.qr_image_edit.text().strip()
         self.config.video_qr_bank = self.qr_bank_edit.text().strip()
+        self.config.video_title_tag = self.title_tag_edit.text()
+        self.config.register_title_tags()
         self.config.video_qr_account = self.qr_account_edit.text().strip()
         self.config.library_dir = self.library_edit.currentText()
         self.config.request_delay = self.delay_spin.value()

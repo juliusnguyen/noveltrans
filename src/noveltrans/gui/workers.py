@@ -3188,9 +3188,11 @@ class VideoWorker(PausableWorker):
         chapter_notes: bool = False,
         notes_every: int = 1,
         notes_in_index: bool = False,  # each note its own line in the description index
+        title_tag: str | None = None,  # VTuber stream tag; None → 【READING】, "" → none
         parent=None,
     ):
         super().__init__(parent)
+        self.title_tag = title_tag
         self.qr_overlay = qr_overlay
         self.commentary = commentary
         self.chapter_notes = chapter_notes
@@ -3482,6 +3484,7 @@ class VideoWorker(PausableWorker):
                             photo_zoom=clamp_photo_zoom(self.photo_zoom),
                             qr_overlay=self.qr_overlay,
                             layout=self.layout,
+                            title_tag=self.title_tag,
                             # Cancel only — do NOT gate pause here. This callback is polled inside a
                             # deadline-bounded ffmpeg/TTS wait; holding it would trip the timeout, and
                             # synthesize_chapter buffers the whole chapter in RAM until it writes.
@@ -3492,6 +3495,7 @@ class VideoWorker(PausableWorker):
                             _with_real_durations, build_upload_title,
                             fit_video_description, video_font, render_thumbnail,
                             with_commentary=intro is not None,
+                            notes_every=self.notes_every if part_notes else 0,
                         )
                         from noveltrans.tts.chapter_notes import set_notes_in_video
                         from noveltrans.tts.commentary import set_in_video
@@ -3593,6 +3597,7 @@ class VideoWorker(PausableWorker):
         self, project, out_path, novel_title, segments, part_num, font_dir,
         with_real_durations, build_upload_title, fit_video_description,
         video_font, render_thumbnail, with_commentary: bool = False,
+        notes_every: int = 0,
     ) -> None:
         """Write the title / description / tags / thumbnail sidecars next to `out_path`.
 
@@ -3623,7 +3628,8 @@ class VideoWorker(PausableWorker):
 
             manifest = read_manifest(out_path)
             overview = manifest.overview if manifest else ""
-        title = build_upload_title(novel_title, part_num, self.title_order, self.layout)
+        title = build_upload_title(novel_title, part_num, self.title_order, self.layout,
+                                   self.title_tag)
         sidecar(".title.txt").write_text(title + "\n", encoding="utf-8")
 
         desc, _dropped = fit_video_description(
@@ -3636,6 +3642,7 @@ class VideoWorker(PausableWorker):
             credit=self.credit or "Fox Novel",
             overview=overview,
             has_commentary=with_commentary,
+            notes_every=notes_every,
         )
         # Richer than render_video's, and already capped to YouTube's 5000 characters —
         # `_dropped` (chapters lopped off the index to fit) is discarded here on purpose:
@@ -3940,11 +3947,13 @@ class VideoPreviewWorker(QThread):
         photo_zoom: float | None = None,  # small-photo zoom; None → 1.0
         qr_overlay=None,  # QrOverlay | None — donation QR card beside the logo
         layout: str = "player",  # "player" (music player) | "vtuber" (avatar + chat)
+        title_tag: str | None = None,  # VTuber stream tag; None → 【READING】
         parent=None,
     ):
         super().__init__(parent)
         self.qr_overlay = qr_overlay
         self.layout = layout
+        self.title_tag = title_tag
         self.image_path = Path(image_path)
         self.novel_title = novel_title
         self.sample_title = sample_title
@@ -3984,6 +3993,7 @@ class VideoPreviewWorker(QThread):
                     photo_zoom=clamp_photo_zoom(self.photo_zoom),
                     qr_overlay=self.qr_overlay,
                     layout=self.layout,
+                    title_tag=self.title_tag,
                 )
             self.done.emit(str(out))
         except TtsError as exc:

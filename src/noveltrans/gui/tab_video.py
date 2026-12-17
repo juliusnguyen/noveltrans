@@ -1606,6 +1606,7 @@ class VideoTab(QWidget):
         return build_upload_title(
             novel_title, part_num, self._video_settings["video_title_order"],
             self._video_settings.get("video_layout", DEFAULT_VIDEO_LAYOUT),
+            self.config.video_title_tag,
         )
 
     @staticmethod
@@ -2369,7 +2370,18 @@ class VideoTab(QWidget):
             credit=self.credit_edit.text().strip() or "Fox Novel",
             overview=manifest.overview if manifest else "",
             has_commentary=has_commentary,
+            notes_every=self._rendered_notes_every(out_path),
         )
+
+    @staticmethod
+    def _rendered_notes_every(out_path) -> int:
+        """N of "a note after every N chapters" in the part's rendered video, 0 if none."""
+        from noveltrans.tts.chapter_notes import read_notes_manifest, rendered_notes
+
+        if not rendered_notes(out_path):
+            return 0
+        manifest = read_notes_manifest(out_path)
+        return max(1, manifest.every) if manifest else 0
 
     def _compute_part_description(self, window, novel_title: str, out_path=None) -> str:
         """Build a part's description on the fly (before it's rendered) from stored audio."""
@@ -4165,6 +4177,7 @@ class VideoTab(QWidget):
             photo_zoom=self._video_settings["video_photo_zoom"],
             qr_overlay=self._qr_overlay(),
             layout=self.video_layout.currentData(),
+            title_tag=self.config.video_title_tag,
         )
         self._preview_worker.done.connect(self._on_preview_ready)
         self._preview_worker.failed.connect(self._on_preview_failed)
@@ -4757,6 +4770,7 @@ class VideoTab(QWidget):
             chapter_notes=notes,
             notes_every=self.notes_every.value(),
             notes_in_index=self.notes_index_check.isChecked(),
+            title_tag=self.config.video_title_tag,
         )
         self._video_worker.progress.connect(self._on_video_progress)
         self._video_worker.file_done.connect(self._on_video_file_done)

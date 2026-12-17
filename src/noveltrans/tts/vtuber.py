@@ -26,6 +26,7 @@ from __future__ import annotations
 import functools
 import math
 import random
+import re
 import zlib
 from dataclasses import dataclass, replace
 from importlib import resources
@@ -307,9 +308,19 @@ def wrap_title(font, text: str, max_width: float, max_lines: int = 2,
     return lines
 
 
-def _reading_tag(font, px: int) -> tuple[str, float]:
-    """(ASS text, width px) of the 【READING】 tag. The bundled fonts have no 【】, so the
-    brackets are drawn as vector shapes (\\p1) around the bold word, sized to the line."""
+def _reading_tag(font, px: int, tag: str = READING_TAG) -> tuple[str, float]:
+    """(ASS text, width px) of the stream tag before the novel's name — 【READING】 by
+    default, the user's own text if set ("" = none). A 【…】 tag has its brackets drawn
+    as vector shapes (\\p1) around the word, sized to the line: the bundled fonts have
+    no 【】. Any other tag is written as plain text."""
+    tag = (tag or "").strip()
+    if not tag:
+        return "", 0.0
+    match = re.fullmatch(r"【(.+)】", tag)
+    if match is None:
+        text = _clean(tag) + " "
+        return text, font.getlength(text)
+    word = _clean(match.group(1))
     h = px * 0.80  # bracket height: about cap height + descender
     w = px * 0.24
     t = h * 0.16  # flange thickness at the ends
@@ -324,7 +335,6 @@ def _reading_tag(font, px: int) -> tuple[str, float]:
             f"{round(x)} {round(y)}" for x, y in pts[1:])
         return "{\\p1}" + path + "{\\p0}"
 
-    word = "READING"
     gap = "{\\fscx40} {\\fscx100}"
     text = bracket(True) + gap + word + gap + bracket(False) + " "
     width = 2 * w + font.getlength(word) + font.getlength(" ") * 1.8
@@ -448,6 +458,7 @@ def build_vtuber_ass(
     font_file: Path,
     has_qr: bool = False,
     name: str = CHAT_NAME,
+    title_tag: str = READING_TAG,
 ) -> str:
     """The ASS document: titles top-left and the scrolling chat.
 
@@ -487,7 +498,7 @@ def build_vtuber_ass(
     chap_font = ass_font(font_file, lay.chapter_font_px)
     # the novel's name beside the LIVE badge, wrapped onto a second line when it is long;
     # the chapter title moves down below it
-    tag, tag_w = _reading_tag(novel_font, lay.novel_font_px)
+    tag, tag_w = _reading_tag(novel_font, lay.novel_font_px, title_tag)
     novel = wrap_title(novel_font, _clean(novel_title), lay.title_w * 0.92, indent=tag_w)
     pad = round(height * 0.006)
     line_h = lay.novel_font_px

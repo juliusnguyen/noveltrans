@@ -48,6 +48,7 @@ class MainWindow(QMainWindow):
     def __init__(self, config: AppConfig):
         super().__init__()
         self.config = config
+        config.register_title_tags()  # titles made with a custom stream tag stay ours
         self.setWindowTitle("NovelTrans")
         self.resize(1000, 700)
 

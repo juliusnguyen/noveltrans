@@ -437,6 +437,34 @@ class AppConfig:
         self._s.setValue("video_qr_image", value)
 
     @property
+    def video_title_tag(self) -> str:
+        """The stream tag before a VTuber video's title, on the video and on YouTube
+        ("【READING】" by default; "" = none)."""
+        return str(self._s.value("video_title_tag", "【READING】"))
+
+    @video_title_tag.setter
+    def video_title_tag(self, value: str) -> None:
+        value = (value or "").strip()
+        old = self.video_title_tag
+        if old and old != value and old not in self.video_title_tags_used:
+            self._s.setValue("video_title_tags_used", [*self.video_title_tags_used, old])
+        self._s.setValue("video_title_tag", value)
+
+    @property
+    def video_title_tags_used(self) -> list[str]:
+        """Earlier tags, so titles made with them are still recognised on a rename."""
+        value = self._s.value("video_title_tags_used", [])
+        if isinstance(value, str):
+            value = [value]
+        return [str(v) for v in (value or []) if str(v).strip()]
+
+    def register_title_tags(self) -> None:
+        from noveltrans.rename import register_title_tag
+
+        for tag in (self.video_title_tag, *self.video_title_tags_used):
+            register_title_tag(tag)
+
+    @property
     def video_qr_bank(self) -> str:
         """Bank name printed under the QR card (e.g. "TECHCOMBANK")."""
         return str(self._s.value("video_qr_bank", ""))
