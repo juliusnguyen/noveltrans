@@ -453,12 +453,58 @@ class SettingsDialog(QDialog):
         # Video: a donation QR card drawn beside the logo on every rendered video.
         self.qr_image_edit = QLineEdit(config.video_qr_image)
         self.qr_image_edit.setPlaceholderText("Chưa đặt — video không có mã QR")
+        self.title_tag_edit = QLineEdit(config.video_title_tag)
+        self.title_tag_edit.setPlaceholderText("Để trống = không có tiền tố")
+        self.title_tag_edit.setToolTip(
+            "Chữ đứng trước tên truyện ở video bố cục VTuber — cả trên video lẫn tiêu đề "
+            "YouTube. Mặc định 【READING】.\n\nViết trong 【 】 thì ngoặc được vẽ như mặc "
+            "định; chữ khác hiện nguyên văn (font video không có emoji). Áp dụng cho video "
+            "tạo / tạo lại sau khi đổi."
+        )
         qr_browse = QPushButton("Chọn…")
         qr_browse.clicked.connect(self._browse_qr_image)
         qr_row = QHBoxLayout()
         qr_row.addWidget(self.qr_image_edit, stretch=1)
         qr_row.addWidget(qr_browse)
         form.addRow("Ảnh mã QR (video):", qr_row)
+        tag_reset = QPushButton("Mặc định")
+        tag_reset.clicked.connect(lambda: self.title_tag_edit.setText("【READING】"))
+        tag_row = QHBoxLayout()
+        tag_row.addWidget(self.title_tag_edit, stretch=1)
+        tag_row.addWidget(tag_reset)
+        form.addRow("Tiền tố tiêu đề (VTuber):", tag_row)
+
+        from noveltrans.tts.chapter_notes import NOTE_SECONDS_RANGE
+
+        note_lo, note_hi = config.video_note_seconds
+        self.note_min_spin = QSpinBox()
+        self.note_max_spin = QSpinBox()
+        for spin, value in ((self.note_min_spin, note_lo), (self.note_max_spin, note_hi)):
+            spin.setRange(*NOTE_SECONDS_RANGE)
+            spin.setSuffix(" giây")
+            spin.setValue(value)
+            spin.setToolTip(
+                "Thời lượng AI nhắm tới cho mỗi lời bình chương (đoạn phân tích sau mỗi N "
+                "chương). Mặc định 30–45 giây; đặt hai ô bằng nhau để nhắm một độ dài cố "
+                "định.\n\nĐổi mục tiêu thì lời bình do AI viết được viết lại ở lần tạo "
+                "video sau; lời bình đã sửa tay được giữ nguyên.")
+        self.note_min_spin.valueChanged.connect(
+            lambda v: self.note_max_spin.setValue(max(v, self.note_max_spin.value())))
+        self.note_max_spin.valueChanged.connect(
+            lambda v: self.note_min_spin.setValue(min(v, self.note_min_spin.value())))
+        note_reset = QPushButton("Mặc định")
+        from noveltrans.tts.chapter_notes import NOTE_TARGET_SECONDS
+
+        note_reset.clicked.connect(
+            lambda: (self.note_min_spin.setValue(NOTE_TARGET_SECONDS[0]),
+                     self.note_max_spin.setValue(NOTE_TARGET_SECONDS[1])))
+        note_row = QHBoxLayout()
+        note_row.addWidget(self.note_min_spin)
+        note_row.addWidget(QLabel("đến"))
+        note_row.addWidget(self.note_max_spin)
+        note_row.addWidget(note_reset)
+        note_row.addStretch(1)
+        form.addRow("Độ dài bình luận chương:", note_row)
 
         self.qr_bank_edit = QLineEdit(config.video_qr_bank)
         self.qr_bank_edit.setPlaceholderText("VD: TECHCOMBANK")
@@ -944,6 +990,10 @@ class SettingsDialog(QDialog):
     def accept(self) -> None:
         self.config.video_qr_image = self.qr_image_edit.text().strip()
         self.config.video_qr_bank = self.qr_bank_edit.text().strip()
+        self.config.video_title_tag = self.title_tag_edit.text()
+        self.config.video_note_seconds = (self.note_min_spin.value(),
+                                          self.note_max_spin.value())
+        self.config.register_title_tags()
         self.config.video_qr_account = self.qr_account_edit.text().strip()
         self.config.library_dir = self.library_edit.currentText()
         self.config.request_delay = self.delay_spin.value()

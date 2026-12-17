@@ -45,8 +45,24 @@ _PART_FIRST_TITLE_RE = re.compile(r"^(?P<part>Phần\s+\d+)\s+-\s+(?P<name>.*)$"
 _TAG_RE = re.compile(r"^(?P<tag>【[^】]*】)\s*")
 
 
+# Custom stream tags ("Tiền tố tiêu đề" in Settings) the app has used: registered at
+# startup and on every change, so titles made with an older tag are still recognised.
+_TITLE_TAGS: set[str] = set()
+
+
+def register_title_tag(tag: str) -> None:
+    tag = (tag or "").strip()
+    if tag:
+        _TITLE_TAGS.add(tag)
+
+
 def _split_tag(title: str) -> tuple[str, str]:
-    """(leading 【…】 tag or "", the rest of the title)."""
+    """(leading stream tag with its spacing — a 【…】 one or a registered custom one — or
+    "", the rest of the title)."""
+    for tag in sorted(_TITLE_TAGS, key=len, reverse=True):
+        if title.startswith(tag):
+            rest = title[len(tag):].lstrip()
+            return title[: len(title) - len(rest)], rest
     match = _TAG_RE.match(title)
     return (match.group("tag"), title[match.end():]) if match else ("", title)
 

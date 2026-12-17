@@ -26,6 +26,7 @@ from __future__ import annotations
 import functools
 import math
 import random
+import re
 import zlib
 from dataclasses import dataclass, replace
 from importlib import resources
@@ -307,9 +308,19 @@ def wrap_title(font, text: str, max_width: float, max_lines: int = 2,
     return lines
 
 
-def _reading_tag(font, px: int) -> tuple[str, float]:
-    """(ASS text, width px) of the 【READING】 tag. The bundled fonts have no 【】, so the
-    brackets are drawn as vector shapes (\\p1) around the bold word, sized to the line."""
+def _reading_tag(font, px: int, tag: str = READING_TAG) -> tuple[str, float]:
+    """(ASS text, width px) of the stream tag before the novel's name — 【READING】 by
+    default, the user's own text if set ("" = none). A 【…】 tag has its brackets drawn
+    as vector shapes (\\p1) around the word, sized to the line: the bundled fonts have
+    no 【】. Any other tag is written as plain text."""
+    tag = (tag or "").strip()
+    if not tag:
+        return "", 0.0
+    match = re.fullmatch(r"【(.+)】", tag)
+    if match is None:
+        text = _clean(tag) + " "
+        return text, font.getlength(text)
+    word = _clean(match.group(1))
     h = px * 0.80  # bracket height: about cap height + descender
     w = px * 0.24
     t = h * 0.16  # flange thickness at the ends
@@ -324,7 +335,6 @@ def _reading_tag(font, px: int) -> tuple[str, float]:
             f"{round(x)} {round(y)}" for x, y in pts[1:])
         return "{\\p1}" + path + "{\\p0}"
 
-    word = "READING"
     gap = "{\\fscx40} {\\fscx100}"
     text = bracket(True) + gap + word + gap + bracket(False) + " "
     width = 2 * w + font.getlength(word) + font.getlength(" ") * 1.8
@@ -362,12 +372,13 @@ def name_colour(name: str) -> tuple[int, int, int]:
 def assign_nicknames(messages: list[ChatMessage], nicknames: list[str],
                      seed: int = 0) -> list[ChatMessage]:
     """Give every narration message a random sender, never the same twice in a row.
+    A message that already has a sender (the channel's own intro and commentary) keeps it.
 
     Seeded, so re-rendering the same part gives the same chat."""
     rng = random.Random(seed)
     out, last = [], None
     for m in messages:
-        if m.system:
+        if m.system or m.name:
             out.append(m)
             continue
         pool = [n for n in nicknames if n != last] or nicknames
@@ -411,14 +422,24 @@ def _message_text(msg: ChatMessage, lines: list[str], name: str) -> str:
 def chat_messages(segments, cues, nicknames: list[str] | None = None) -> list[ChatMessage]:
     """Chapter announcements at each chapter start plus one message per narration cue,
     each sent by a random nickname (`load_nicknames()` unless given). The draw is seeded
-    by the part's chapter titles, so the same part always gets the same chat."""
+    by the part's chapter titles, so the same part always gets the same chat. Cues inside
+    a segment with a `speaker` (the channel's intro and commentary) are sent by it."""
     out, t = [], 0.0
+    spans = []  # (start, end, speaker) of segments spoken by someone named
     for seg in segments:
         title = (getattr(seg, "title", "") or "").strip()
         if title:
             out.append(ChatMessage(t, title, system=True))
+        speaker = (getattr(seg, "speaker", "") or "").strip()
+        if speaker:
+            spans.append((t, t + float(seg.seconds), speaker))
         t += float(seg.seconds)
-    out.extend(ChatMessage(c.start, c.text) for c in cues if _clean(c.text))
+
+    def sender(start: float) -> str:
+        return next((who for a, b, who in spans if a <= start < b), "")
+
+    out.extend(ChatMessage(c.start, c.text, name=sender(c.start))
+               for c in cues if _clean(c.text))
     # stable: at the same instant the chapter line comes before its first sentence
     out.sort(key=lambda m: (m.start, not m.system))
     seed = zlib.crc32("\n".join(getattr(s, "title", "") or "" for s in segments).encode("utf-8"))
@@ -437,6 +458,7 @@ def build_vtuber_ass(
     font_file: Path,
     has_qr: bool = False,
     name: str = CHAT_NAME,
+    title_tag: str = READING_TAG,
 ) -> str:
     """The ASS document: titles top-left and the scrolling chat.
 
@@ -476,7 +498,7 @@ def build_vtuber_ass(
     chap_font = ass_font(font_file, lay.chapter_font_px)
     # the novel's name beside the LIVE badge, wrapped onto a second line when it is long;
     # the chapter title moves down below it
-    tag, tag_w = _reading_tag(novel_font, lay.novel_font_px)
+    tag, tag_w = _reading_tag(novel_font, lay.novel_font_px, title_tag)
     novel = wrap_title(novel_font, _clean(novel_title), lay.title_w * 0.92, indent=tag_w)
     pad = round(height * 0.006)
     line_h = lay.novel_font_px

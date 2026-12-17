@@ -114,6 +114,19 @@ CREATE TABLE IF NOT EXISTS source_audio (
   error      TEXT NOT NULL DEFAULT '',
   updated_at TEXT NOT NULL DEFAULT ''
 );
+
+-- Short AI summaries of chapters, for a video part's intro and channel commentary
+-- (feature 140). Keyed by the hash of the text that was summarised
+-- (`Chapter.audio_fingerprint()`), not by idx: inserting a chapter shifts idx, while an
+-- edited translation must not reuse the old summary.
+CREATE TABLE IF NOT EXISTS chapter_summaries (
+  text_hash      TEXT NOT NULL,
+  prompt_version INTEGER NOT NULL,
+  summary        TEXT NOT NULL,
+  engine         TEXT NOT NULL DEFAULT '',
+  updated_at     TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (text_hash, prompt_version)
+);
 """
 
 
@@ -1208,6 +1221,25 @@ class NovelProject:
                 "UPDATE source_audio SET path = ?, seconds = ?, error = '', updated_at = ?"
                 " WHERE number = ?",
                 (rel_path, seconds, _now(), number),
+            )
+
+    def chapter_summary(self, text_hash: str, prompt_version: int) -> str | None:
+        """A cached AI summary of the chapter text hashing to `text_hash`, or None."""
+        row = self._db.execute(
+            "SELECT summary FROM chapter_summaries WHERE text_hash = ? AND prompt_version = ?",
+            (text_hash, prompt_version),
+        ).fetchone()
+        return row[0] if row else None
+
+    def save_chapter_summary(
+        self, text_hash: str, prompt_version: int, summary: str, engine: str = ""
+    ) -> None:
+        with self._db:
+            self._db.execute(
+                "INSERT OR REPLACE INTO chapter_summaries"
+                " (text_hash, prompt_version, summary, engine, updated_at)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (text_hash, prompt_version, summary, engine, _now()),
             )
 
     def mark_source_audio_error(self, number: int, message: str) -> None:

@@ -854,7 +854,7 @@ DEFAULT_TITLE_ORDER = "part_first"  # "Phần N - {tên}" (117)
 
 def build_upload_title(
     vn_title: str, part_num: int | None, order: str = DEFAULT_TITLE_ORDER,
-    layout: str = LAYOUT_PLAYER,
+    layout: str = LAYOUT_PLAYER, tag: str | None = None,
 ) -> str:
     """The video title: `{vn_title} - Phần {N}`, or `Phần {N} - {vn_title}` when `order` is
     "part_first"; just `vn_title` for a whole-novel video. A VTuber-layout video starts
@@ -862,11 +862,10 @@ def build_upload_title(
 
     `part_num is None` means the single video covers the whole novel (no part split), so
     there is no "Phần N" to place. An unrecognised `order` reads as the default.
+    `tag` replaces 【READING】 (the setting "Tiền tố tiêu đề"; "" = no tag).
     """
-    from noveltrans.tts.vtuber import READING_TAG
-
     vn_title = (vn_title or "").strip()
-    tag = READING_TAG if layout == LAYOUT_VTUBER else ""
+    tag = title_prefix(tag) if layout == LAYOUT_VTUBER else ""
     if part_num is None:
         return f"{tag}{vn_title}"
     if order not in TITLE_ORDERS:
@@ -874,6 +873,22 @@ def build_upload_title(
     if order == "part_first":
         return f"{tag}Phần {part_num} - {vn_title}"
     return f"{tag}{vn_title} - Phần {part_num}"
+
+
+def title_prefix(tag: str | None) -> str:
+    """The stream tag as it goes before a title: 【READING】 when `tag` is None, nothing
+    when it is "", and a custom tag followed by a space unless it ends in a bracket
+    ("【REVIEW】Truyện A", "[Review] Truyện A", "Review | Truyện A")."""
+    from noveltrans.tts.vtuber import READING_TAG
+
+    tag = READING_TAG if tag is None else (tag or "").strip()
+    if not tag:
+        return ""
+    return tag if tag[-1] in "】]）)」』" else tag + " "
+
+
+def _tag_kw(title_tag: str | None) -> dict:
+    return {} if title_tag is None else {"title_tag": title_tag}
 
 
 def _chapter_timestamp_lines(segments: list[MergeSegment]) -> list[str]:
@@ -896,8 +911,15 @@ def fit_video_description(
     total_chapters: int,
     credit: str = DEFAULT_VIDEO_CREDIT,
     max_chars: int | None = None,
+    overview: str = "",
+    has_commentary: bool = False,
+    notes_every: int = 0,
 ) -> tuple[str, int]:
     """`(description, chapters dropped from the index)` — the capped primary builder.
+
+    `overview` (a sentence or two from the part's intro) and `has_commentary` add a short
+    "what this part is about / ends with the channel's commentary" block (feature 140);
+    `notes_every` > 0 says the video also has the channel's notes after every N chapters.
 
     Same output as `build_video_description` (which is the plain-string wrapper over this),
     plus how many chapters had to be lopped off the index to fit YouTube's 5000-character
@@ -911,6 +933,7 @@ def fit_video_description(
                 original_author=original_author, vn_author=vn_author,
             ),
             f"Số chương: {total_chapters}",
+            *_commentary_lines(overview, has_commentary, notes_every),
             "",
             "Mục lục chương:",
         ],
@@ -918,6 +941,28 @@ def fit_video_description(
         ["", f"Tạo bởi: {credit}"],
         max_chars=max_chars,
     )
+
+
+_COMMENTARY_WHAT = (
+    "phần phân tích, đánh giá và bình luận của kênh về diễn biến cũng như những điểm "
+    "hay của truyện."
+)
+
+
+def _commentary_lines(overview: str, has_commentary: bool, notes_every: int = 0) -> list[str]:
+    lines = []
+    if (overview or "").strip():
+        lines += ["", f"Nội dung phần này: {overview.strip()}"]
+    every = "mỗi chương" if notes_every == 1 else f"mỗi {notes_every} chương"
+    if notes_every > 0 and has_commentary:
+        sentence = f"Sau {every} và ở cuối video đều có {_COMMENTARY_WHAT}"
+    elif notes_every > 0:
+        sentence = f"Sau {every} đều có {_COMMENTARY_WHAT}"
+    elif has_commentary:
+        sentence = f"Cuối video có {_COMMENTARY_WHAT}"
+    else:
+        return lines
+    return lines + ([] if lines else [""]) + [sentence]
 
 
 def description_header_lines(
@@ -1273,6 +1318,7 @@ def _render_vtuber(
     novel_title: str, *, total: float, width: int, height: int, fps: int, font_name: str,
     encoder: str, photo_focus, photo_zoom: float, qr_overlay: QrOverlay | None,
     cancelled: Callable[[], bool] | None, deadline: float, spin_vinyl: bool = True,
+    title_tag: str | None = None,
 ) -> None:
     """Encode the VTuber layout (see `tts/vtuber.py`) into `out_path`.
 
@@ -1303,7 +1349,7 @@ def _render_vtuber(
             build_vtuber_ass(chat_messages(segments, cues), _chapter_spans(segments),
                              novel_title, total, width=width, height=height,
                              font_name=font_name, font_file=font_dir / font_file_for(font_name),
-                             has_qr=has_qr),
+                             has_qr=has_qr, **_tag_kw(title_tag)),
             encoding="utf-8")
         qr_card = None
         if has_qr:
@@ -1377,6 +1423,7 @@ def render_video(
     qr_overlay: QrOverlay | None = None,
     layout: str = LAYOUT_PLAYER,
     cancelled: Callable[[], bool] | None = None,
+    title_tag: str | None = None,  # VTuber stream tag; None → 【READING】, "" → none
 ) -> Path:
     """Render `segments` into an MP4 at `out_path`; also write the YouTube description.
 
@@ -1432,7 +1479,8 @@ def render_video(
                        width=width, height=height, fps=fps, font_name=font_name,
                        encoder=encoder, photo_focus=photo_focus, photo_zoom=photo_zoom,
                        qr_overlay=qr_overlay, spin_vinyl=spin_vinyl, cancelled=cancelled,
-                       deadline=time.monotonic() + max(3600, int(total) * 8))
+                       deadline=time.monotonic() + max(3600, int(total) * 8),
+                       title_tag=title_tag)
         _write_sidecars(segments, out_path, novel_title)
         return out_path
 
@@ -1539,6 +1587,7 @@ def render_preview_frame(
     qr_overlay: QrOverlay | None = None,
     layout: str = LAYOUT_PLAYER,
     cancelled: Callable[[], bool] | None = None,
+    title_tag: str | None = None,
 ) -> Path:
     """Render ONE still PNG of the music-player video — a fast preview, no encode/audio.
 
@@ -1558,7 +1607,7 @@ def render_preview_frame(
             image_path, out_png, font_dir, novel_title, sample_chapter_title, width=width,
             height=height, font_name=font_name, photo_focus=photo_focus,
             photo_zoom=photo_zoom, qr_overlay=qr_overlay, spin_vinyl=spin_vinyl,
-            cancelled=cancelled)
+            cancelled=cancelled, title_tag=title_tag)
     tmp_dir = Path(tempfile.mkdtemp(prefix="noveltrans-preview-"))
     subs_file = tmp_dir / "subs.ass"
     skin_file = tmp_dir / "skin.png"
@@ -1619,7 +1668,7 @@ def _render_vtuber_preview(
     image_path: Path, out_png: Path, font_dir: Path, novel_title: str,
     sample_chapter_title: str, *, width: int, height: int, font_name: str, photo_focus,
     photo_zoom: float, qr_overlay: QrOverlay | None, cancelled: Callable[[], bool] | None,
-    spin_vinyl: bool = True,
+    spin_vinyl: bool = True, title_tag: str | None = None,
 ) -> Path:
     """One still of the VTuber layout: the skin, the avatar mid-sentence, a sample chat."""
     from noveltrans.tts.avatar import AvatarRenderer, Motion
@@ -1648,7 +1697,7 @@ def _render_vtuber_preview(
             build_vtuber_ass(messages, [(0.0, _PREVIEW_TOTAL, sample_chapter_title)],
                              novel_title, _PREVIEW_TOTAL, width=width, height=height,
                              font_name=font_name, font_file=font_dir / font_file_for(font_name),
-                             has_qr=has_qr),
+                             has_qr=has_qr, **_tag_kw(title_tag)),
             encoding="utf-8")
         qr_card = None
         if has_qr:

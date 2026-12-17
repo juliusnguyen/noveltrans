@@ -437,6 +437,34 @@ class AppConfig:
         self._s.setValue("video_qr_image", value)
 
     @property
+    def video_title_tag(self) -> str:
+        """The stream tag before a VTuber video's title, on the video and on YouTube
+        ("【READING】" by default; "" = none)."""
+        return str(self._s.value("video_title_tag", "【READING】"))
+
+    @video_title_tag.setter
+    def video_title_tag(self, value: str) -> None:
+        value = (value or "").strip()
+        old = self.video_title_tag
+        if old and old != value and old not in self.video_title_tags_used:
+            self._s.setValue("video_title_tags_used", [*self.video_title_tags_used, old])
+        self._s.setValue("video_title_tag", value)
+
+    @property
+    def video_title_tags_used(self) -> list[str]:
+        """Earlier tags, so titles made with them are still recognised on a rename."""
+        value = self._s.value("video_title_tags_used", [])
+        if isinstance(value, str):
+            value = [value]
+        return [str(v) for v in (value or []) if str(v).strip()]
+
+    def register_title_tags(self) -> None:
+        from noveltrans.rename import register_title_tag
+
+        for tag in (self.video_title_tag, *self.video_title_tags_used):
+            register_title_tag(tag)
+
+    @property
     def video_qr_bank(self) -> str:
         """Bank name printed under the QR card (e.g. "TECHCOMBANK")."""
         return str(self._s.value("video_qr_bank", ""))
@@ -1113,6 +1141,64 @@ class AppConfig:
     @video_burn_subtitles.setter
     def video_burn_subtitles(self, value: bool) -> None:
         self._s.setValue("video_burn_subtitles", bool(value))
+
+    @property
+    def video_commentary(self) -> bool:
+        """Open each part with an AI-written intro and close it with the channel's
+        commentary (feature 140). On by default: without original commentary YouTube
+        flags narrated novels as reused content."""
+        return self._s.value("video_commentary", True, type=bool)
+
+    @video_commentary.setter
+    def video_commentary(self, value: bool) -> None:
+        self._s.setValue("video_commentary", bool(value))
+
+    @property
+    def video_chapter_notes(self) -> bool:
+        """Add the channel's short note (`video_note_seconds`) after every few chapters. Off by
+        default."""
+        return self._s.value("video_chapter_notes", False, type=bool)
+
+    @video_chapter_notes.setter
+    def video_chapter_notes(self, value: bool) -> None:
+        self._s.setValue("video_chapter_notes", bool(value))
+
+    @property
+    def video_notes_in_index(self) -> bool:
+        """List each note between chapters as its own line in the description index
+        ("Bình luận về: …"). Off by default: the index stays one line per chapter."""
+        return self._s.value("video_notes_in_index", False, type=bool)
+
+    @video_notes_in_index.setter
+    def video_notes_in_index(self, value: bool) -> None:
+        self._s.setValue("video_notes_in_index", bool(value))
+
+    @property
+    def video_note_seconds(self) -> tuple[int, int]:
+        """(min, max) seconds the AI aims each note between chapters at (Settings).
+        Default 30–45 s; equal values ask for one length."""
+        from noveltrans.tts.chapter_notes import NOTE_TARGET_SECONDS, clamp_target
+
+        lo = self._s.value("video_note_seconds_min", NOTE_TARGET_SECONDS[0], type=int)
+        hi = self._s.value("video_note_seconds_max", NOTE_TARGET_SECONDS[1], type=int)
+        return clamp_target((lo, hi))
+
+    @video_note_seconds.setter
+    def video_note_seconds(self, value) -> None:
+        from noveltrans.tts.chapter_notes import clamp_target
+
+        lo, hi = clamp_target(value)
+        self._s.setValue("video_note_seconds_min", lo)
+        self._s.setValue("video_note_seconds_max", hi)
+
+    @property
+    def video_chapter_notes_every(self) -> int:
+        """How many chapters each note between chapters follows (1–50)."""
+        return max(1, min(50, self._s.value("video_chapter_notes_every", 1, type=int)))
+
+    @video_chapter_notes_every.setter
+    def video_chapter_notes_every(self, value: int) -> None:
+        self._s.setValue("video_chapter_notes_every", max(1, min(50, int(value))))
 
     @property
     def video_show_bars(self) -> bool:
