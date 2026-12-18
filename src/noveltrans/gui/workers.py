@@ -3190,11 +3190,13 @@ class VideoWorker(PausableWorker):
         notes_every: int = 1,
         notes_in_index: bool = False,  # each note its own line in the description index
         notes_target: tuple[int, int] | None = None,  # (min, max) s; None → 30–45
+        chapter_prefix: str = "",  # text before each chapter line of the index (feature 141)
         title_tag: str | None = None,  # VTuber stream tag; None → 【READING】, "" → none
         parent=None,
     ):
         super().__init__(parent)
         self.title_tag = title_tag
+        self.chapter_prefix = chapter_prefix
         self.notes_target = notes_target
         self.qr_overlay = qr_overlay
         self.commentary = commentary
@@ -3499,6 +3501,7 @@ class VideoWorker(PausableWorker):
                             fit_video_description, video_font, render_thumbnail,
                             with_commentary=intro is not None,
                             notes_every=self.notes_every if part_notes else 0,
+                            chapter_prefix=self.chapter_prefix,
                         )
                         from noveltrans.tts.chapter_notes import set_notes_in_video
                         from noveltrans.tts.commentary import set_in_video
@@ -3601,7 +3604,7 @@ class VideoWorker(PausableWorker):
         self, project, out_path, novel_title, segments, part_num, font_dir,
         with_real_durations, build_upload_title, fit_video_description,
         video_font, render_thumbnail, with_commentary: bool = False,
-        notes_every: int = 0,
+        notes_every: int = 0, chapter_prefix: str = "",
     ) -> None:
         """Write the title / description / tags / thumbnail sidecars next to `out_path`.
 
@@ -3647,6 +3650,7 @@ class VideoWorker(PausableWorker):
             overview=overview,
             has_commentary=with_commentary,
             notes_every=notes_every,
+            chapter_prefix=chapter_prefix,
         )
         # Richer than render_video's, and already capped to YouTube's 5000 characters —
         # `_dropped` (chapters lopped off the index to fit) is discarded here on purpose:

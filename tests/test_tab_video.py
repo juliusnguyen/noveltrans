@@ -4848,7 +4848,7 @@ class TestShortenByAI:
         assert "Tác giả" not in text
         assert "Tạo bởi" not in text
         assert "Mục lục chương:" in text
-        assert "0:00 C.1 " in text
+        assert "0:00 Tóm tắt: C.1 " in text
         tab.shutdown()
 
     def test_extras_come_back_when_there_is_room(
@@ -4867,7 +4867,7 @@ class TestShortenByAI:
         assert text.startswith("Tên truyện: ")
         assert "Tác giả: " in text
         assert text.rstrip().endswith("Tạo bởi: Fox Novel")
-        assert "0:00 C.1 " in text  # ...and the shortened index is still the point
+        assert "0:00 Tóm tắt: C.1 " in text  # ...and the shortened index is still the point
         assert "Còn chỗ nên giữ lại" in status.text()
         tab.shutdown()
 
@@ -4906,7 +4906,7 @@ class TestShortenByAI:
         tab._shorten_description(window, edit, button, status, False)
 
         lines = [ln for ln in edit.toPlainText().splitlines() if ln.startswith("0:")]
-        assert lines and lines[0].split()[1] == "C.1"
+        assert lines and "C.1" in lines[0].split()  # the number is the model's to keep, not to move
         tab.shutdown()
 
     def test_shorten_writes_the_sidecar_when_the_part_is_rendered(
@@ -4921,7 +4921,7 @@ class TestShortenByAI:
 
         sidecar = tab._part_sidecar(window, False, ".txt")
         assert sidecar.is_file()
-        assert "0:00 C.1 " in sidecar.read_text(encoding="utf-8")
+        assert "0:00 Tóm tắt: C.1 " in sidecar.read_text(encoding="utf-8")
         assert "Đã lưu" in status.text()
         tab.shutdown()
 
