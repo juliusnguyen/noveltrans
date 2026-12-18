@@ -891,12 +891,24 @@ def _tag_kw(title_tag: str | None) -> dict:
     return {} if title_tag is None else {"title_tag": title_tag}
 
 
-def _chapter_timestamp_lines(segments: list[MergeSegment]) -> list[str]:
-    """`<timestamp> <title>` lines for the chapter table; first is always `0:00`."""
+def _is_chapter(seg: MergeSegment) -> bool:
+    """A chapter's own segment — not the intro, the closing commentary, a note between
+    chapters (feature 140), which keep their titles as they are."""
+    from noveltrans.tts.commentary import COMMENTARY_TITLES
+
+    return seg.kind == "" and not seg.speaker and seg.title not in COMMENTARY_TITLES
+
+
+def _chapter_timestamp_lines(segments: list[MergeSegment], prefix: str = "") -> list[str]:
+    """`<timestamp> <title>` lines for the chapter table; first is always `0:00`. The
+    `prefix` (feature 141) goes before each chapter's line only."""
+    from noveltrans.video_settings import chapter_prefixed
+
     lines = []
     start = 0.0
     for seg in segments:
-        lines.append(f"{_yt_timestamp(start)} {seg.title}")
+        title = chapter_prefixed(prefix, seg.title) if _is_chapter(seg) else seg.title
+        lines.append(f"{_yt_timestamp(start)} {title}")
         start += seg.seconds
     return lines
 
@@ -914,6 +926,7 @@ def fit_video_description(
     overview: str = "",
     has_commentary: bool = False,
     notes_every: int = 0,
+    chapter_prefix: str = "",
 ) -> tuple[str, int]:
     """`(description, chapters dropped from the index)` — the capped primary builder.
 
@@ -937,7 +950,7 @@ def fit_video_description(
             "",
             "Mục lục chương:",
         ],
-        _chapter_timestamp_lines(segments),
+        _chapter_timestamp_lines(segments, chapter_prefix),
         ["", f"Tạo bởi: {credit}"],
         max_chars=max_chars,
     )

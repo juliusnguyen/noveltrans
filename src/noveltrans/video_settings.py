@@ -52,6 +52,37 @@ IDENTITY_KEYS: tuple[str, ...] = (
     "video_photo_zoom",
 )
 
+# The text before each chapter line of the YouTube description's index (feature 141).
+DEFAULT_CHAPTER_PREFIX = "Tóm tắt: "
+CHAPTER_PREFIX_MAX = 40
+
+
+def clean_chapter_prefix(value: Any) -> str:
+    """The prefix as stored: one line, at most `CHAPTER_PREFIX_MAX` characters. Its trailing
+    space, if any, is kept as typed."""
+    text = str(value or "")
+    for ch in "\r\n\t":
+        text = text.replace(ch, " ")
+    return text[:CHAPTER_PREFIX_MAX]
+
+
+def chapter_prefixed(prefix: str, text: str) -> str:
+    """`text` with the prefix in front. A prefix that ends without a space ("Tóm tắt:") gets
+    one, so the text never runs into it."""
+    if not prefix:
+        return text
+    sep = "" if prefix[-1].isspace() else " "
+    return f"{prefix}{sep}{text}"
+
+
+def prefixed_short_label(prefix: str, label: str) -> str:
+    """The shortened index's label ("C.12") with the prefix; the prefix alone when the
+    chapter has no number."""
+    if not label:
+        return prefix.strip()
+    return chapter_prefixed(prefix, label)
+
+
 # Per-novel override, seeded from the user's last-used value when the novel has none.
 WORKFLOW_KEYS: tuple[str, ...] = (
     "video_mode",
@@ -65,6 +96,7 @@ WORKFLOW_KEYS: tuple[str, ...] = (
     "video_chapter_notes_every",
     "video_notes_in_index",
     "video_show_bars",
+    "video_chapter_prefix",
     "video_ai_engine",
     "video_ai_model",
 )

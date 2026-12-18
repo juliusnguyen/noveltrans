@@ -437,6 +437,21 @@ class AppConfig:
         self._s.setValue("video_qr_image", value)
 
     @property
+    def video_chapter_prefix(self) -> str:
+        """Text before each chapter line of the description's index ("Tóm tắt: " by
+        default; "" = none). Per novel in the video tab, seeded from this."""
+        from noveltrans.video_settings import DEFAULT_CHAPTER_PREFIX, clean_chapter_prefix
+
+        return clean_chapter_prefix(
+            self._s.value("video_chapter_prefix", DEFAULT_CHAPTER_PREFIX, type=str))
+
+    @video_chapter_prefix.setter
+    def video_chapter_prefix(self, value: str) -> None:
+        from noveltrans.video_settings import clean_chapter_prefix
+
+        self._s.setValue("video_chapter_prefix", clean_chapter_prefix(value))
+
+    @property
     def video_title_tag(self) -> str:
         """The stream tag before a VTuber video's title, on the video and on YouTube
         ("【READING】" by default; "" = none)."""

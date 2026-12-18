@@ -64,6 +64,7 @@ from noveltrans.gui.jobs import job_registry
 from noveltrans.gui.keep_awake import track_worker
 from noveltrans.gui.preview_photo_pan import PhotoPanLabel
 from noveltrans.gui.rename_novel import rename_novel
+from noveltrans.gui.flow_layout import FlowLayout
 from noveltrans.gui.widgets import (
     SORT_ROLE,
     CheckableHeaderView,
@@ -459,7 +460,8 @@ class VideoTab(QWidget):
         self.open_video_dir_button = QPushButton("Mở thư mục video")
         self.open_video_dir_button.clicked.connect(self._open_video_dir)
 
-        row = QHBoxLayout()
+        # Flow layouts: the toolbar wraps onto more lines rather than running off the right.
+        row = FlowLayout()
         row.addWidget(QLabel("Chế độ:"))
         row.addWidget(self.video_mode)
         row.addWidget(self.video_range_from)
@@ -483,9 +485,26 @@ class VideoTab(QWidget):
         row.addWidget(self.notes_every)
         row.addWidget(self.notes_index_check)
 
-        row2 = QHBoxLayout()
+        # The text before each chapter line of the description's index (feature 141).
+        # Per novel: a novel's own value, seeded from the app's default.
+        self.chapter_prefix_edit = QLineEdit(self.config.video_chapter_prefix)
+        self.chapter_prefix_edit.setMaximumWidth(150)
+        self.chapter_prefix_edit.setPlaceholderText("Để trống = không có")
+        self.chapter_prefix_edit.setToolTip(
+            "Chữ đứng trước mỗi dòng chương trong mục lục mô tả YouTube (mặc định “Tóm tắt: ”). "
+            "Để trống thì không có tiền tố.\n\nĐổi ở đây cập nhật mô tả các phần đã tạo ngay; "
+            "tiêu đề chương trong video không đổi. Chỉ áp dụng cho từng truyện."
+        )
+        self.chapter_prefix_edit.editingFinished.connect(self._on_chapter_prefix_edited)
+
+        prefix_row = FlowLayout()
+        prefix_row.addWidget(QLabel("Tiền tố mục lục:"))
+        prefix_row.addWidget(self.chapter_prefix_edit)
+
+        row2 = FlowLayout()
         row2.addWidget(QLabel("Ảnh nền:"))
-        row2.addWidget(self.video_image_edit, stretch=1)
+        self.video_image_edit.setMinimumWidth(260)
+        row2.addWidget(self.video_image_edit)
         row2.addWidget(self.video_image_button)
         row2.addWidget(self.video_preview_button)
         row2.addWidget(self.video_button)
@@ -497,6 +516,7 @@ class VideoTab(QWidget):
 
         inner = QVBoxLayout()
         inner.addLayout(row)
+        inner.addLayout(prefix_row)
         inner.addLayout(row2)
         box = QGroupBox("Xuất video")
         box.setLayout(inner)
@@ -732,9 +752,10 @@ class VideoTab(QWidget):
         self.upload_pause_button = PauseButton()
         self.upload_pause_button.set_extra_hint(BROWSER_PAUSE_HINT)
 
-        action_row = QHBoxLayout()
+        action_row = FlowLayout()  # wraps onto more lines; a long row ran off to the right
         action_row.addWidget(QLabel("Danh sách phát:"))
-        action_row.addWidget(self.upload_playlist, stretch=1)
+        self.upload_playlist.setMinimumWidth(220)
+        action_row.addWidget(self.upload_playlist)
         action_row.addWidget(self.playlist_fetch_button)
         action_row.addWidget(self.playlist_sync_button)
         action_row.addWidget(self.upload_reset_button)
@@ -2372,6 +2393,7 @@ class VideoTab(QWidget):
             overview=manifest.overview if manifest else "",
             has_commentary=has_commentary,
             notes_every=self._rendered_notes_every(out_path),
+            chapter_prefix=self._chapter_prefix(),
         )
 
     @staticmethod
@@ -2528,6 +2550,7 @@ class VideoTab(QWidget):
         around=((), ()), mids=None,
     ) -> None:
         from noveltrans.tts.description import build_short_description, short_chapter_label
+        from noveltrans.video_settings import prefixed_short_label
 
         button.setEnabled(True)
         if len(titles) != len(originals):  # a worker that lost its place — keep the old text
@@ -2536,7 +2559,8 @@ class VideoTab(QWidget):
         mids = mids or {}
         body = []
         for pos, (stamp, number, title) in enumerate(zip(stamps, numbers, titles)):
-            body.append((stamp, short_chapter_label(number), title))
+            label = prefixed_short_label(self._chapter_prefix(), short_chapter_label(number))
+            body.append((stamp, label, title))
             if pos in mids:  # a note between chapters with its own index line
                 body.append(mids[pos])
         entries = [*around[0], *body, *around[1]]
@@ -3234,6 +3258,7 @@ class VideoTab(QWidget):
             self._set_combo(self.video_encoder, encoder, fallback="libx264")
             self._set_combo(self.thumb_font, values["video_thumbnail_font"])
             self._set_combo(self.title_order_combo, values["video_title_order"])
+            self.chapter_prefix_edit.setText(values["video_chapter_prefix"])
             self.video_batch_size.setValue(int(values["video_batch_size"]))
             self.burn_subs_check.setChecked(bool(values["video_burn_subtitles"]))
             self.commentary_check.setChecked(bool(values["video_commentary"]))
@@ -3914,6 +3939,23 @@ class VideoTab(QWidget):
             (previous_name, meta.display_title, meta.translated_title, meta.title),
             self._video_settings["video_title_order"],
         )
+
+    def _chapter_prefix(self) -> str:
+        """This novel's index prefix (feature 141)."""
+        return self._video_settings.get("video_chapter_prefix", self.config.video_chapter_prefix)
+
+    def _on_chapter_prefix_edited(self) -> None:
+        """Save the novel's prefix and rewrite the rendered parts' descriptions to match."""
+        from noveltrans.video_settings import clean_chapter_prefix
+
+        value = clean_chapter_prefix(self.chapter_prefix_edit.text())
+        if self.chapter_prefix_edit.text() != value:
+            self.chapter_prefix_edit.setText(value)
+        if self._loading_video_settings or self.project is None or value == self._chapter_prefix():
+            return
+        self._save_video_setting("video_chapter_prefix", value)
+        self._resync_descriptions_and_report()
+        self._refresh_video_list()
 
     def _on_title_order_changed(self) -> None:
         """Save the title order and re-title every rendered, not-yet-uploaded part.
@@ -4776,6 +4818,7 @@ class VideoTab(QWidget):
             notes_every=self.notes_every.value(),
             notes_in_index=self.notes_index_check.isChecked(),
             notes_target=self.config.video_note_seconds,
+            chapter_prefix=self._chapter_prefix(),
             title_tag=self.config.video_title_tag,
         )
         self._video_worker.progress.connect(self._on_video_progress)
