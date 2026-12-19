@@ -180,6 +180,36 @@ class TestResyncTitleSidecars:
         (part / f"{stem}.title.txt").write_text(title + "\n", encoding="utf-8")
         return video, part / f"{stem}.title.txt"
 
+    def test_a_new_title_tag_replaces_the_old_one(self, tmp_path):
+        # "Tiền tố tiêu đề" changed in Settings: the rendered part's sidecar (which
+        # "Chi tiết phần" and the upload read) must follow it.
+        video, sidecar = self._rendered(
+            tmp_path, "cuu-chuyen-0001-0010", "【READING】Phần 1 - Cứu Chuyện"
+        )
+        assert resync_title_sidecars(
+            video, "cuu-chuyen", "Cứu Chuyện", ["Cứu Chuyện"], "part_first", "【REVIEW】"
+        ) == 1
+        assert sidecar.read_text(encoding="utf-8").strip() == "【REVIEW】Phần 1 - Cứu Chuyện"
+
+    def test_an_empty_title_tag_drops_it_and_none_keeps_it(self, tmp_path):
+        video, sidecar = self._rendered(
+            tmp_path, "cuu-chuyen-0001-0010", "【READING】Phần 1 - Cứu Chuyện"
+        )
+        assert resync_title_sidecars(
+            video, "cuu-chuyen", "Cứu Chuyện", ["Cứu Chuyện"], "part_first"
+        ) == 0
+        resync_title_sidecars(video, "cuu-chuyen", "Cứu Chuyện", ["Cứu Chuyện"], "part_first", "")
+        assert sidecar.read_text(encoding="utf-8").strip() == "Phần 1 - Cứu Chuyện"
+
+    def test_a_tag_only_change_leaves_a_published_part_alone(self, tmp_path):
+        video, sidecar = self._rendered(
+            tmp_path, "cuu-chuyen-0001-0010", "【READING】Phần 1 - Cứu Chuyện"
+        )
+        (sidecar.parent / "cuu-chuyen-0001-0010.upload.json").write_text("{}", encoding="utf-8")
+        assert resync_title_sidecars(
+            video, "cuu-chuyen", "Cứu Chuyện", ["Cứu Chuyện"], "part_first", "【REVIEW】"
+        ) == 0
+
     def test_a_generated_part_title_takes_the_new_name(self, tmp_path):
         video, sidecar = self._rendered(
             tmp_path, "cuu-chuyen-0001-0010", "Cứu Chuyện - Phần 1"

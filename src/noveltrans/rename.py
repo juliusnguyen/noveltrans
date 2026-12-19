@@ -224,7 +224,10 @@ def is_generated_title(current: str, new_name: str, known_names) -> bool:
     return _recognise(current, _known_set(new_name, known_names))[1]
 
 
-def retitle(current: str, new_name: str, known_names, order: str = "name_first") -> str:
+def retitle(
+    current: str, new_name: str, known_names, order: str = "name_first",
+    tag: str | None = None,
+) -> str:
     """What a part's title should read, or "" to leave it exactly as it is.
 
     Pure, and the single answer to "is this title one we generated, and what is its
@@ -239,6 +242,10 @@ def retitle(current: str, new_name: str, known_names, order: str = "name_first")
     `Phần N` is carried over VERBATIM — this function renames and re-orders, it never
     renumbers. Feature 099 depends on that: the resync below runs on every project open,
     and recomputing the number here would silently undo a manual correction.
+
+    `tag` is the leading stream tag the title should carry, spelled as it goes before the
+    name (`tts.video.title_prefix`: "【READING】", "Review ", or "" for none). None keeps
+    whatever tag the title already has.
     """
     current = (current or "").strip()
     new_name = (new_name or "").strip()
@@ -251,7 +258,7 @@ def retitle(current: str, new_name: str, known_names, order: str = "name_first")
         fresh = new_name
     else:
         fresh = f"{part} - {new_name}" if order == "part_first" else f"{new_name} - {part}"
-    fresh = _split_tag(current)[0] + fresh  # a 【READING】 tag stays
+    fresh = (_split_tag(current)[0] if tag is None else tag) + fresh
     return "" if fresh == current else fresh
 
 
@@ -272,7 +279,8 @@ def _is_published(part_dir: Path) -> bool:
 
 
 def resync_title_sidecars(
-    video_dir, slug: str, new_name: str, known_names, order: str = "name_first"
+    video_dir, slug: str, new_name: str, known_names, order: str = "name_first",
+    tag: str | None = None,
 ) -> int:
     """Rewrite `.title.txt` for every rendered part still carrying one of the old names.
 
@@ -302,6 +310,9 @@ def resync_title_sidecars(
     same pass with `new_name` unchanged. That order-only rewrite skips parts already on
     YouTube (a `.upload.json` beside them): their sidecar should keep matching the title
     the video was published under. A rename still rewrites them, as it always has.
+
+    `tag` (see `retitle`) swaps the leading stream tag — the "Tiền tố tiêu đề" setting.
+    Like an order flip, a tag-only change leaves published parts alone.
     """
     video_dir = Path(video_dir)
     new_name = (new_name or "").strip()
@@ -320,11 +331,11 @@ def resync_title_sidecars(
             current = sidecar.read_text(encoding="utf-8").strip()
         except OSError:
             continue
-        fresh = retitle(current, new_name, known, order)
+        fresh = retitle(current, new_name, known, order, tag)
         if not fresh:
             continue
         if title_name(current) == new_name and _is_published(part_dir):
-            # Order-only change on a published part: leave the sidecar matching the title
+            # Order/tag-only change on a published part: leave the sidecar matching the title
             # the video was published under, and let "Cập nhật tiêu đề" push both.
             continue
         sidecar.write_text(fresh + "\n", encoding="utf-8")
