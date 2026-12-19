@@ -3930,15 +3930,34 @@ class VideoTab(QWidget):
         if self.project is None:
             return 0
         from noveltrans.rename import resync_title_sidecars
+        from noveltrans.tts.video import DEFAULT_VIDEO_LAYOUT, LAYOUT_VTUBER, title_prefix
 
         meta = self.project.meta
+        layout = self._video_settings.get("video_layout", DEFAULT_VIDEO_LAYOUT)
+        # The stream tag only goes on VTuber-layout titles (`build_upload_title`); for any
+        # other layout leave whatever tag a part already carries.
+        tag = title_prefix(self.config.video_title_tag) if layout == LAYOUT_VTUBER else None
         return resync_title_sidecars(
             self.project.video_dir,
             self._novel_slug(),
             meta.display_name(),
             (previous_name, meta.display_title, meta.translated_title, meta.title),
             self._video_settings["video_title_order"],
+            tag,
         )
+
+    def on_title_tag_changed(self) -> None:
+        """The "Tiền tố tiêu đề" setting changed: re-title the rendered, not-yet-uploaded
+        parts and the "Tiêu đề" column. Published parts keep their sidecar (it matches
+        YouTube) and show up under "Cập nhật tiêu đề" instead."""
+        if self.project is None:
+            return
+        retitled = self._resync_title_sidecars()
+        self._refresh_video_list()
+        note = f" Đã cập nhật tiêu đề {retitled} phần đã tạo." if retitled else ""
+        note += self._pending_title_push_note()
+        if note:
+            self.status_label.setText(f"Tiêu đề video: “{self._part_title(1)}”.{note}")
 
     def _chapter_prefix(self) -> str:
         """This novel's index prefix (feature 141)."""

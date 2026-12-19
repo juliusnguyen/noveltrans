@@ -469,10 +469,16 @@ class MainWindow(QMainWindow):
 
     def _open_settings(self) -> None:
         before = self.config.library_dir
+        tag_before = self.config.video_title_tag
         dialog = SettingsDialog(self.config, self)
         dialog.exec()
         if self.config.library_dir != before:
             self._reload_library()
+        if self.config.video_title_tag != tag_before:
+            for i in range(self.workspaces.count()):
+                ws = self.workspaces.widget(i)
+                if ws is not None:
+                    ws.video_tab.on_title_tag_changed()
         self._apply_tab_orientation()  # idempotent — cheaper than tracking the old value
         self._start_notifier()  # pick up a new token/chat id without restarting the app
         # A multi-novel OneDrive sync is started from Settings but must not run inside it:
