@@ -17,6 +17,7 @@ from typing import NamedTuple
 
 from PySide6.QtCore import QThread, Signal
 
+from noveltrans.epub_import import read_epub
 from noveltrans.errors import (
     DailyLimitError,
     NovelTransError,
@@ -149,6 +150,35 @@ class ScanWorker(QThread):
         finally:
             if adapter is not None:
                 adapter.close()  # 69shuba holds a browser; don't leak it
+
+
+class EpubReadWorker(QThread):
+    """Parse an EPUB file. Read-only: nothing reaches the library until the user confirms."""
+
+    parsed = Signal(object)  # EpubBook
+    failed = Signal(str)
+
+    def __init__(self, path: str, parent=None):
+        super().__init__(parent)
+        self.path = path
+        self.cancelled = False
+
+    def cancel(self) -> None:
+        self.cancelled = True
+
+    def run(self) -> None:
+        try:
+            book = read_epub(Path(self.path), lambda: self.cancelled)
+        except NovelTransError as exc:
+            message = str(exc)
+        except Exception as exc:  # unexpected — still must not crash the app
+            message = f"Lỗi không mong đợi: {exc!r}"
+        else:
+            if book is not None and not self.cancelled:
+                self.parsed.emit(book)
+            return
+        if not self.cancelled:
+            self.failed.emit(message)
 
 
 def engine_label(engine_name: str, model: str = "", cli_command: str = "") -> str:

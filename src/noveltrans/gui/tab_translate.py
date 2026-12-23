@@ -380,7 +380,12 @@ class TranslateTab(QWidget):
                 f"{counts['downloaded']}/{counts['total']} chương đã tải, "
                 f"{counts['translated']} đã dịch."
             )
-            if self.project.meta.is_local:
+            if self.project.meta.is_epub_import:
+                message = (
+                    f"Truyện từ EPUB — {counts['downloaded']}/{counts['total']} chương đã có "
+                    f"nội dung, {counts['translated']} đã dịch."
+                )
+            elif self.project.meta.is_local:
                 message = (
                     f"Truyện tự viết — {counts['downloaded']}/{counts['total']} chương đã có "
                     f"nội dung, {counts['translated']} đã dịch. Chọn một chương rồi dán nội "

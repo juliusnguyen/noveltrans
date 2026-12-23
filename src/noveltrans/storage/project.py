@@ -328,12 +328,16 @@ class NovelProject:
 
     # ---------------------------------------------------------------- lifecycle
 
+    @staticmethod
+    def folder_for(library_dir: Path, meta: NovelMeta) -> Path:
+        """Where `create` puts this novel."""
+        digest = hashlib.sha1(meta.url.encode("utf-8")).hexdigest()[:8]
+        return Path(library_dir) / f"{slugify(meta.title)}-{digest}"
+
     @classmethod
     def create(cls, library_dir: Path, meta: NovelMeta, refs: list[ChapterRef]) -> "NovelProject":
         """Create the project folder and seed chapter rows from a TOC scan."""
-        library_dir = Path(library_dir)
-        digest = hashlib.sha1(meta.url.encode("utf-8")).hexdigest()[:8]
-        folder = library_dir / f"{slugify(meta.title)}-{digest}"
+        folder = cls.folder_for(library_dir, meta)
         folder.mkdir(parents=True, exist_ok=True)
         (folder / EXPORTS_DIR).mkdir(exist_ok=True)
 
@@ -466,6 +470,31 @@ class NovelProject:
                     (idx, title, _now()),
                 )
         return indices
+
+    def add_chapters_with_content(self, chapters: list[tuple[str, str]]) -> list[int]:
+        """Append `(title, text)` chapters in one transaction; returns their indices.
+
+        For an import, where names and text arrive together: looping `save_content` would
+        commit once per chapter. A blank title becomes "Chương N" rather than being
+        dropped as `add_chapters` does, because here it would take its text with it.
+        """
+        highest = self._db.execute("SELECT MAX(idx) FROM chapters").fetchone()[0]
+        next_idx = 0 if highest is None else highest + 1
+        now = _now()
+        rows = [
+            (
+                idx, title.strip() or f"Chương {idx + 1}", text,
+                STATUS_DOWNLOADED if text.strip() else STATUS_PENDING, now,
+            )
+            for idx, (title, text) in enumerate(chapters, start=next_idx)
+        ]
+        with self._db:
+            self._db.executemany(
+                "INSERT INTO chapters (idx, title, url, content, status, updated_at)"
+                " VALUES (?, ?, '', ?, ?, ?)",
+                rows,
+            )
+        return [row[0] for row in rows]
 
     def insertion_span(self, at: int) -> tuple[int, int]:
         """`(at, q)`: `insert_chapter(at)` shifts idx `[at, q)` up by one.

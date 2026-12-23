@@ -12,6 +12,8 @@ from noveltrans.slug import slugify
 # A novel the user wrote themselves — no source website, nothing to scrape.
 LOCAL_SITE = "local"
 LOCAL_URL_PREFIX = "local://"
+# A local novel that came from an EPUB file rather than from the user's own typing.
+EPUB_URL_PREFIX = f"{LOCAL_URL_PREFIX}epub-"
 
 
 def new_local_url() -> str:
@@ -31,6 +33,16 @@ def new_local_url() -> str:
     is exactly what the download path already treats as "nothing to fetch".
     """
     return f"{LOCAL_URL_PREFIX}{uuid.uuid4().hex}"
+
+
+def epub_url(file_hash: str, *, copy: bool = False) -> str:
+    """The synthetic URL of a novel imported from an EPUB, keyed on the file's content.
+
+    Same file, same URL — which is how a second import finds the first one instead of
+    overwriting it. `copy=True` makes a unique one, for deliberately importing it again.
+    """
+    url = f"{EPUB_URL_PREFIX}{file_hash[:32]}"
+    return f"{url}-{uuid.uuid4().hex[:8]}" if copy else url
 
 
 @dataclass
@@ -183,6 +195,11 @@ class NovelMeta:
         turn a local novel back into something the download path will try to fetch.
         """
         return self.site == LOCAL_SITE or self.url.startswith(LOCAL_URL_PREFIX)
+
+    @property
+    def is_epub_import(self) -> bool:
+        """A local novel made from an EPUB. Only changes wording — it behaves as local."""
+        return self.url.startswith(EPUB_URL_PREFIX)
 
     def to_dict(self) -> dict:
         return asdict(self)

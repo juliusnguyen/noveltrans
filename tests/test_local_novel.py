@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import pytest
+
 from noveltrans.models import (
     STATUS_DOWNLOADED,
     STATUS_ERROR,
     STATUS_PENDING,
     STATUS_TRANSLATED,
     NovelMeta,
+    epub_url,
     new_local_url,
 )
 from noveltrans.scrapers import HttpClient, adapter_for_url
@@ -233,3 +236,51 @@ def test_edit_content_survives_a_reopen(library_dir):
     assert reopened.chapter(0).status == STATUS_PENDING
     assert STATUS_ERROR not in {c.status for c in reopened.chapters()}
     reopened.close()
+
+
+# ------------------------------------------------------------- EPUB import
+
+
+def _epub_meta(title: str = "Sách") -> NovelMeta:
+    return NovelMeta(url=epub_url("ab" * 32), site="", title=title, source_lang="zh")
+
+
+def test_an_imported_novel_is_ready_to_translate(library_dir):
+    project = Library(library_dir).create_imported_project(
+        _epub_meta(), [("第1章", "甲"), ("", "乙")]
+    )
+    chapters = project.chapters()
+    assert [(c.index, c.title, c.content) for c in chapters] == [
+        (0, "第1章", "甲"), (1, "Chương 2", "乙"),
+    ]
+    assert {c.status for c in chapters} == {STATUS_DOWNLOADED}
+    assert {c.url for c in chapters} == {""}
+    assert len(project.pending_translation("vi")) == 2
+    assert project.pending_download() == []
+    assert project.meta.is_local and project.meta.is_epub_import
+    project.close()
+
+
+def test_a_failed_import_leaves_nothing_behind(library_dir, monkeypatch):
+    def boom(self, chapters):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(NovelProject, "add_chapters_with_content", boom)
+    with pytest.raises(RuntimeError):
+        Library(library_dir).create_imported_project(_epub_meta(), [("a", "b")])
+    assert list(library_dir.iterdir()) == []
+
+
+def test_an_import_never_overwrites_an_existing_novel(library_dir):
+    library = Library(library_dir)
+    project = library.create_imported_project(_epub_meta(), [("a", "b")])
+    project.close()
+    before = (project.path / "meta.json").read_bytes()
+    with pytest.raises(FileExistsError):
+        library.create_imported_project(_epub_meta(), [("c", "d")])
+    assert (project.path / "meta.json").read_bytes() == before
+
+
+def test_epub_url_is_stable_per_file_and_unique_per_copy():
+    assert epub_url("ab" * 32) == epub_url("ab" * 32)
+    assert epub_url("ab" * 32, copy=True) != epub_url("ab" * 32, copy=True)
