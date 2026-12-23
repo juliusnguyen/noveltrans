@@ -31,6 +31,31 @@ class Library:
             meta.url = new_local_url()
         return NovelProject.create(self.root, meta, [])
 
+    def create_imported_project(
+        self, meta: NovelMeta, chapters: list[tuple[str, str]]
+    ) -> NovelProject:
+        """Create a local novel already filled with `(title, text)` chapters, or nothing.
+
+        Refuses an existing folder: `NovelProject.create` would overwrite its meta.json,
+        and it is also what makes deleting the folder after a failure safe.
+        """
+        meta.site = LOCAL_SITE
+        if not meta.url:
+            meta.url = new_local_url()
+        folder = NovelProject.folder_for(self.root, meta)
+        if folder.exists():
+            raise FileExistsError(f"Thư mục truyện đã tồn tại: {folder}")
+        project = None
+        try:
+            project = NovelProject.create(self.root, meta, [])
+            project.add_chapters_with_content(chapters)
+        except BaseException:
+            if project is not None:
+                project.close()  # Windows will not delete an open database
+            shutil.rmtree(folder, ignore_errors=True)
+            raise
+        return project
+
     def list_projects(self) -> list[Path]:
         """Project folders sorted by title, without opening their databases."""
         return sorted(

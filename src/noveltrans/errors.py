@@ -62,6 +62,10 @@ class TranslateError(NovelTransError):
     """Translation of a chunk/chapter failed after retries."""
 
 
+class EpubImportError(NovelTransError):
+    """An EPUB file could not be read as a novel (damaged, protected or empty)."""
+
+
 class ExportError(NovelTransError):
     """Export to an output format failed."""
 

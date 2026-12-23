@@ -8,6 +8,7 @@ from PySide6.QtCore import QItemSelectionModel, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QFileDialog,
     QFormLayout,
     QFrame,
     QGroupBox,
@@ -30,6 +31,8 @@ from PySide6.QtWidgets import (
 from noveltrans.chapter_insert import apply_insert, plan_insert
 from noveltrans.config import AppConfig
 from noveltrans.discord_unlock import valid_channel_url
+from noveltrans.epub_import import EpubBook
+from noveltrans.gui.epub_import_dialog import EpubImportDialog
 from noveltrans.gui.jobs import job_registry
 from noveltrans.gui.keep_awake import track_worker
 from noveltrans.gui.local_novel_dialog import AddChaptersDialog, LocalNovelDialog
@@ -47,8 +50,14 @@ from noveltrans.gui.widgets import (
     enable_table_sorting,
     source_index,
 )
-from noveltrans.gui.workers import DownloadWorker, ScanWorker, UnlockWorker, _drop_cues
-from noveltrans.models import LOCAL_URL_PREFIX
+from noveltrans.gui.workers import (
+    DownloadWorker,
+    EpubReadWorker,
+    ScanWorker,
+    UnlockWorker,
+    _drop_cues,
+)
+from noveltrans.models import LOCAL_URL_PREFIX, epub_url
 from noveltrans.storage import Library, NovelProject
 
 _MAX_AUTO_UNLOCKS = 3  # consecutive auto-unlocks with no progress before giving up
@@ -83,6 +92,7 @@ class ScrapeTab(QWidget):
         self._pre_scan: tuple[str, set[int]] | None = None
         self._download_worker: DownloadWorker | None = None
         self._unlock_worker: UnlockWorker | None = None
+        self._epub_worker: EpubReadWorker | None = None
         self._auto_unlocking = False  # suppress the "download finished" chrome mid-unlock
         self._unlock_attempts = 0  # consecutive auto-unlocks with no chapter progress
         # last daily-limit hit, kept so the manual fallback can still offer the code
@@ -127,10 +137,14 @@ class ScrapeTab(QWidget):
         self.local_button = QPushButton("✍️ Truyện tự viết")
         self.local_button.setToolTip("Tạo truyện do bạn tự viết (không cần link nguồn).")
         self.local_button.clicked.connect(self._create_local_novel)
+        self.epub_button = QPushButton("📖 Thêm từ EPUB")
+        self.epub_button.setToolTip("Thêm một file EPUB trên máy làm truyện mới.")
+        self.epub_button.clicked.connect(self._import_epub)
         url_row = QHBoxLayout()
         url_row.addWidget(self.url_edit, stretch=1)
         url_row.addWidget(self.scan_button)
         url_row.addWidget(self.local_button)
+        url_row.addWidget(self.epub_button)
 
         # --- metadata panel
         self.title_label = QLabel("—")
@@ -436,7 +450,12 @@ class ScrapeTab(QWidget):
         self.range_to.setEnabled(not local)
         self.add_chapter_button.setVisible(local)
         self.repair_button.setVisible(self._is_timotxt())
-        if local:
+        if meta.is_epub_import:
+            self.status_label.setText(
+                f"Truyện từ EPUB: {counts['total']} chương, "
+                f"{counts['downloaded']} đã có nội dung. Sang tab Dịch để dịch."
+            )
+        elif local:
             self.status_label.setText(
                 f"Truyện tự viết: {counts['total']} chương, "
                 f"{counts['downloaded']} đã có nội dung. Thêm chương ở đây, rồi dán nội "
@@ -460,6 +479,94 @@ class ScrapeTab(QWidget):
         project.close()  # _load_project opens it again; never hold two handles
         self.refresh_recent(select_path=path)
         self._load_project(path)
+
+    # --------------------------------------------------------- EPUB import
+
+    def _import_epub(self) -> None:
+        """Pick an EPUB and read it in the background; `_on_epub_parsed` takes over."""
+        if self.has_running_workers():
+            QMessageBox.information(
+                self, "Đang bận", "Hãy đợi việc đang chạy ở tab này xong rồi thêm file EPUB."
+            )
+            return
+        path, _filter = QFileDialog.getOpenFileName(
+            self, "Chọn file EPUB", "", "EPUB (*.epub)"
+        )
+        if not path:
+            return
+        previous_status = self.status_label.text()
+        buttons = (self.scan_button, self.local_button, self.epub_button)
+        for button in buttons:
+            button.setEnabled(False)
+        self.status_label.setText("Đang đọc file EPUB…")
+
+        def restore() -> None:
+            for button in buttons:
+                button.setEnabled(True)
+
+        def done() -> None:
+            restore()
+            self.status_label.setText(previous_status)
+
+        worker = self._epub_worker = EpubReadWorker(path)
+        # Restored before the dialogs open, so cancelling one leaves nothing to undo.
+        worker.parsed.connect(done)
+        worker.failed.connect(done)
+        worker.parsed.connect(self._on_epub_parsed)
+        worker.failed.connect(self._on_epub_failed)
+        worker.finished.connect(restore)
+        worker.start()
+
+    def _on_epub_failed(self, message: str) -> None:
+        QMessageBox.warning(self, "Không đọc được EPUB", message)
+
+    def _on_epub_parsed(self, book: EpubBook) -> None:
+        if self._epub_worker is not None and self._epub_worker.cancelled:
+            return  # the window is closing
+        library = Library(self.config.library_dir)
+        url = epub_url(book.file_hash)
+        existing = library.find_by_url(url)
+        if existing is not None:
+            choice = self._ask_existing_epub(library.project_meta(existing).display_name())
+            if choice == "open":
+                self.refresh_recent(select_path=str(existing))
+            if choice != "copy":
+                return
+            url = epub_url(book.file_hash, copy=True)
+
+        dialog = EpubImportDialog(book, self)
+        if dialog.exec() != EpubImportDialog.DialogCode.Accepted:
+            return
+        chapters = dialog.chapters()
+        try:
+            project = library.create_imported_project(dialog.meta(url), chapters)
+        except Exception as exc:  # disk full, folder taken, … — already cleaned up
+            QMessageBox.warning(self, "Không thêm được truyện", str(exc))
+            return
+        path = str(project.path)
+        project.close()  # the picker opens it again; never hold two handles
+        # Selecting it in the picker is what loads it — calling `_load_project` as well
+        # would show the "đang mở ở tab khác" warning twice.
+        self.refresh_recent(select_path=path)
+        if self.project is not None and str(self.project.path) == path:
+            self.status_label.setText(
+                f"Đã thêm {len(chapters)} chương từ EPUB. Sang tab Dịch để dịch."
+            )
+
+    def _ask_existing_epub(self, name: str) -> str:
+        """This exact file was imported before: "open" it, import a "copy", or ""."""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle("File EPUB đã có trong thư viện")
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setText(f"File này đã được thêm trước đây: {name}")
+        open_button = box.addButton("Mở truyện đã có", QMessageBox.ButtonRole.AcceptRole)
+        copy_button = box.addButton("Thêm bản nữa", QMessageBox.ButtonRole.ActionRole)
+        cancel_button = box.addButton("Huỷ", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(open_button)
+        box.setEscapeButton(cancel_button)
+        box.exec()
+        return {open_button: "open", copy_button: "copy"}.get(box.clickedButton(), "")
 
     def _add_chapters(self) -> None:
         if self.project is None or not self._is_local():
@@ -639,6 +746,9 @@ class ScrapeTab(QWidget):
         # Nothing serves local://; refuse before building a worker so the user gets
         # silence rather than "Chưa hỗ trợ trang web này".
         if url.startswith(LOCAL_URL_PREFIX):
+            return
+        # Enter in the URL box gets here even while the button is disabled.
+        if self._epub_worker is not None and self._epub_worker.isRunning():
             return
         self.scan_button.setEnabled(False)
         self.download_button.setEnabled(False)
@@ -1078,7 +1188,7 @@ class ScrapeTab(QWidget):
     def showEvent(self, event) -> None:  # a translation run may have filled the meta
         busy = any(
             w is not None and w.isRunning()
-            for w in (self._scan_worker, self._download_worker, self._unlock_worker)
+            for w in self._workers()
         )
         if self.project is not None and not busy:
             self._show_meta(self.project.reload_meta())
@@ -1148,16 +1258,21 @@ class ScrapeTab(QWidget):
         """
         return self.project.meta.display_name() if self.project is not None else ""
 
+    def _workers(self) -> tuple:
+        return (
+            self._scan_worker, self._download_worker, self._unlock_worker, self._epub_worker
+        )
+
     def has_running_workers(self) -> bool:
         return any(
             w is not None and w.isRunning()
-            for w in (self._scan_worker, self._download_worker, self._unlock_worker)
+            for w in self._workers()
         )
 
     def shutdown(self) -> None:
         """Cancel running workers and wait for them (called on window close)."""
         self._resume_timer.stop()  # don't let a pending resume fire post-teardown
-        for worker in (self._scan_worker, self._download_worker, self._unlock_worker):
+        for worker in self._workers():
             if worker is not None and worker.isRunning():
                 if hasattr(worker, "cancel"):
                     worker.cancel()

@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QDialog, QMenu, QMessageBox
+from PySide6.QtWidgets import QDialog, QDialogButtonBox, QFileDialog, QMenu, QMessageBox
 
 from noveltrans.config import AppConfig
+from noveltrans.epub_import import EpubBook, EpubChapter
+from noveltrans.gui.epub_import_dialog import EpubImportDialog
 from noveltrans.gui.tab_scrape import ScrapeTab
+from noveltrans.gui.workers import EpubReadWorker
 from noveltrans.models import ChapterRef, NovelMeta
 from noveltrans.storage import Library, NovelProject
 
@@ -749,3 +752,119 @@ class TestRevealNewChaptersAfterScan:
         tab._on_scanned(str(other.path), None, 4)
         assert self._selected_indices(tab) == []
         assert "chương mới" not in tab.status_label.text()
+
+
+# ------------------------------------------------------------- EPUB import
+
+
+def _book(**kwargs) -> EpubBook:
+    chapters = [
+        EpubChapter("封面", "", selected=False, note="không có chữ"),
+        EpubChapter("第1章", "甲"),
+        EpubChapter("第2章", "乙"),
+    ]
+    return EpubBook("书", "某", "介绍", "zh", "ab" * 32, chapters, **kwargs)
+
+
+def _epub_tab(library_dir) -> ScrapeTab:
+    config = AppConfig()
+    config.library_dir = library_dir
+    return ScrapeTab(config)
+
+
+def _answer(monkeypatch, code) -> None:
+    monkeypatch.setattr(EpubImportDialog, "exec", lambda self: code)
+
+
+def test_epub_dialog_prefills_and_follows_the_ticks(qapp):
+    dialog = EpubImportDialog(_book(warnings=["w"]))
+    ok = dialog.buttons.button(QDialogButtonBox.StandardButton.Ok)
+    assert dialog.chapters() == [("第1章", "甲"), ("第2章", "乙")]
+    assert "2 chương" in dialog.count_label.text()
+    assert dialog.lang_combo.currentData() == "zh"
+    assert "w" in dialog.warning_label.text()
+    assert ok.isEnabled()
+    dialog.title_edit.setText("  ")
+    assert not ok.isEnabled()
+    dialog.title_edit.setText("T")
+    for row in (1, 2):
+        dialog.chapter_list.item(row).setCheckState(Qt.CheckState.Unchecked)
+    assert not ok.isEnabled()
+
+
+def test_accepting_an_epub_creates_and_opens_the_novel(qapp, library_dir, monkeypatch):
+    tab = _epub_tab(library_dir)
+    _answer(monkeypatch, QDialog.DialogCode.Accepted)
+    tab._on_epub_parsed(_book())
+    assert tab.project is not None and tab.project.meta.is_epub_import
+    assert [c.content for c in tab.project.chapters()] == ["甲", "乙"]
+    assert "2 chương từ EPUB" in tab.status_label.text()
+    assert not tab.download_button.isEnabled()
+    tab.project.close()
+
+
+def test_cancelling_an_epub_creates_nothing(qapp, library_dir, monkeypatch):
+    tab = _epub_tab(library_dir)
+    _answer(monkeypatch, QDialog.DialogCode.Rejected)
+    tab._on_epub_parsed(_book())
+    assert tab.project is None
+    assert Library(library_dir).list_projects() == []
+
+
+@pytest.mark.parametrize(("choice", "novels"), [("open", 1), ("copy", 2), ("", 1)])
+def test_importing_the_same_epub_again(qapp, library_dir, monkeypatch, choice, novels):
+    first = _epub_tab(library_dir)
+    _answer(monkeypatch, QDialog.DialogCode.Accepted)
+    first._on_epub_parsed(_book())
+    original = first.project.path
+    first.project.close()
+
+    tab = _epub_tab(library_dir)
+    monkeypatch.setattr(tab, "_ask_existing_epub", lambda name: choice)
+    tab._on_epub_parsed(_book())
+    assert len(Library(library_dir).list_projects()) == novels
+    if choice:
+        assert (tab.project.path == original) == (choice == "open")
+        tab.project.close()
+    else:
+        assert tab.project is None
+
+
+def test_epub_worker_reports_a_bad_file(qapp, tmp_path):
+    path = tmp_path / "x.epub"
+    path.write_text("no", encoding="utf-8")
+    worker = EpubReadWorker(str(path))
+    failures = []
+    worker.failed.connect(failures.append)
+    worker.run()
+    assert len(failures) == 1
+    worker.cancel()
+    worker.run()
+    assert len(failures) == 1  # a cancelled read stays silent
+
+
+def test_reading_an_epub_restores_the_buttons(qapp, library_dir, tmp_path, monkeypatch):
+    path = tmp_path / "x.epub"
+    path.write_text("no", encoding="utf-8")
+    tab = _epub_tab(library_dir)
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **k: (str(path), ""))
+    shown = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: shown.append(a[2]))
+    tab._import_epub()
+    assert not tab.epub_button.isEnabled()
+    assert tab._epub_worker.wait(10_000)
+    qapp.processEvents()
+    assert len(shown) == 1
+    assert tab.epub_button.isEnabled() and tab.scan_button.isEnabled()
+
+
+def test_a_running_epub_read_counts_as_busy(qapp):
+    class Running:
+        def isRunning(self):
+            return True
+
+    tab = ScrapeTab(AppConfig())
+    assert not tab.has_running_workers()
+    tab._epub_worker = Running()
+    assert tab.has_running_workers()
+    tab._epub_worker = None
