@@ -211,3 +211,84 @@ def test_jumping_past_the_last_hit_wraps_to_the_first(qapp, tmp_path, monkeypatc
         positions.append(tab.translated_view.textCursor().selectionStart())
 
     assert positions[3] == positions[0]  # wrapped rather than getting stuck
+
+
+def _walk(tab, monkeypatch, search="Lâm Phong", replacement="Diệp Vân"):
+    monkeypatch.setattr(tt.FindReplaceDialog, "show", lambda self: None)
+    tab._open_find_replace()
+    dialog = tab._find_dialog
+    dialog.scope_all.setChecked(True)
+    dialog.search_edit.setText(search)
+    dialog.replace_edit.setText(replacement)
+    dialog._start_walk()
+    return dialog
+
+
+def _selection(view):
+    cursor = view.textCursor()
+    return cursor.selectionStart(), cursor.selectedText()
+
+
+def test_walk_selects_title_then_each_body_match(qapp, tmp_path, monkeypatch):
+    tab, project = _tab_with_project(qapp, tmp_path, monkeypatch)
+    project.save_translation(0, "Lâm Phong", "Lâm Phong rồi Lâm Phong nữa", "vi")
+    dialog = _walk(tab, monkeypatch)
+    positions = [_selection(tab.translated_view)]
+    for _ in range(2):
+        dialog._step_skip()
+        positions.append(_selection(tab.translated_view))
+    assert positions == [(0, "Lâm Phong"), (11, "Lâm Phong"), (25, "Lâm Phong")]
+
+
+def test_walk_selection_survives_crlf_and_non_bmp_text(qapp, tmp_path, monkeypatch):
+    tab, project = _tab_with_project(qapp, tmp_path, monkeypatch)
+    project.apply_replacements({0: {"content": "một\r\nhai 😀𠀀 đích"}})
+    tab._show_match(0, "content", len("một\r\nhai 😀𠀀 "), 4)
+    assert tab.original_view.textCursor().selectedText() == "đích"
+
+
+def test_walk_crosses_chapters_under_a_sort(qapp, tmp_path, monkeypatch):
+    tab, project = _tab_with_project(qapp, tmp_path, monkeypatch)
+    project.save_translation(1, "t", "gặp Lâm Phong", "vi")
+    tab.model.set_chapters(project.chapters())
+    tab.proxy.sort(0, tt.Qt.SortOrder.DescendingOrder)
+    dialog = _walk(tab, monkeypatch)
+    dialog._step_replace()
+    dialog._step_replace()
+    assert tab._preview_idx == 1
+    assert _selection(tab.translated_view) == (7, "Lâm Phong")
+    dialog._step_back()
+    assert tab._preview_idx == 0
+    assert tab.translated_view.toPlainText() == "Diệp Vân\n\nLâm Phong dịch"
+
+
+def test_walk_keeps_an_unsaved_edit_and_blur_does_not_revert(qapp, tmp_path, monkeypatch):
+    tab, project = _tab_with_project(qapp, tmp_path, monkeypatch)
+    dialog = _walk(tab, monkeypatch)
+    dialog._step_skip()  # on the body match now
+    cursor = tab.translated_view.textCursor()
+    cursor.movePosition(tt.QTextCursor.MoveOperation.End)
+    cursor.insertText(" thêm")
+    dialog._step_replace()
+    tab._save_preview_edits()  # what a focus-out runs
+    assert project.chapter(0).translated == "Diệp Vân dịch thêm"
+    assert project.chapter(0).translated_title == "Lâm Phong"
+
+
+def test_walk_tolerates_a_blank_translated_pane(qapp, tmp_path, monkeypatch):
+    tab, project = _tab_with_project(qapp, tmp_path, monkeypatch)
+    project.apply_replacements({0: {"translated": ""}})
+    dialog = _walk(tab, monkeypatch)
+    assert "Lâm Phong" in dialog.step_snippet.text()
+    dialog._step_replace()
+    assert project.chapter(0).translated_title == "Diệp Vân"
+
+
+def test_starting_a_batch_mid_walk_keeps_what_was_replaced(qapp, tmp_path, monkeypatch):
+    tab, project = _tab_with_project(qapp, tmp_path, monkeypatch)
+    dialog = _walk(tab, monkeypatch)
+    dialog._step_replace()
+    monkeypatch.setattr(tt.TranslateWorker, "start", lambda self: None)
+    tab._start_translate([0])
+    assert tab._find_dialog is None
+    assert project.chapter(0).translated_title == "Diệp Vân"

@@ -275,3 +275,73 @@ class TestStaleness:
 
         assert applied == []
         assert project.chapter(0).translated == "Lâm Phong tới đây"  # untouched
+
+
+class TestWalk:
+    def _start(self, library_dir, *, all_chapters=True):
+        project = _project(library_dir)
+        dlg = FindReplaceDialog(project, preview_idx=0)
+        seen = []
+        dlg.match_activated.connect(lambda *args: seen.append(args))
+        # What the tab does: showing a match opens its chapter.
+        dlg.match_activated.connect(lambda index, *_: dlg.set_current_chapter(index))
+        dlg.search_edit.setText("Lâm Phong")
+        dlg.replace_edit.setText("Diệp Vân")
+        if all_chapters:
+            dlg.scope_all.setChecked(True)
+        dlg._start_walk()
+        return dlg, project, seen
+
+    def test_start_shows_the_first_match_and_blocks_bulk(self, qapp, library_dir):
+        dlg, _, seen = self._start(library_dir)
+        assert seen == [(0, "translated_title", 0, 9)]
+        assert not dlg.step_panel.isHidden()
+        assert not dlg.apply_button.isEnabled()
+        assert "<u>Lâm Phong</u>" in dlg.step_snippet.text()
+
+    def test_no_match_does_not_start(self, qapp, library_dir):
+        dlg = FindReplaceDialog(_project(library_dir), preview_idx=0)
+        dlg.search_edit.setText("không-tồn-tại")
+        dlg._start_walk()
+        assert dlg._walk is None
+        assert dlg.step_panel.isHidden()
+
+    def test_replace_writes_only_this_match(self, qapp, library_dir):
+        dlg, project, seen = self._start(library_dir)
+        dlg._step_replace()
+        chapter = project.chapter(0)
+        assert chapter.translated_title == "Diệp Vân"
+        assert chapter.translated == "Lâm Phong tới đây"
+        assert chapter.status == STATUS_TRANSLATED
+        assert seen[-1] == (0, "translated", 0, 9)
+
+    def test_replace_first_returns_to_a_match_the_user_left(self, qapp, library_dir):
+        dlg, project, seen = self._start(library_dir)
+        dlg.set_current_chapter(1)
+        dlg._step_replace()
+        assert project.chapter(0).translated_title == "Lâm Phong"
+        assert seen[-1][0] == 0
+        dlg._step_replace()
+        assert project.chapter(0).translated_title == "Diệp Vân"
+
+    def test_changing_an_input_ends_the_walk(self, qapp, library_dir):
+        dlg, _, _seen = self._start(library_dir)
+        dlg.replace_edit.setText("khác")
+        assert dlg._walk is None
+        assert dlg.step_panel.isHidden()
+
+    def test_leaving_the_chapter_ends_a_current_scope_walk(self, qapp, library_dir):
+        dlg, _, _seen = self._start(library_dir, all_chapters=False)
+        dlg.set_current_chapter(2)
+        assert dlg._walk is None
+
+    def test_finishing_keeps_only_back(self, qapp, library_dir):
+        dlg, project, _seen = self._start(library_dir)
+        for _ in range(3):
+            dlg._step_replace()
+        assert "Đã duyệt hết" in dlg.step_progress.text()
+        assert not dlg.step_replace_button.isEnabled()
+        assert not dlg.step_skip_button.isEnabled()
+        dlg.step_back_button.click()
+        assert project.chapter(2).translated == "Lâm Phong xuất hiện"
+        assert dlg.step_replace_button.isEnabled()
