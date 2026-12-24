@@ -29,7 +29,7 @@ from noveltrans.config import (
     AppConfig,
     translator_labels,
 )
-from noveltrans.find_replace import FIELD_TRANSLATED, FIELD_TRANSLATED_TITLE
+from noveltrans.find_replace import FIELD_CONTENT, FIELD_TRANSLATED, FIELD_TRANSLATED_TITLE
 from noveltrans.gui.find_replace_dialog import FindReplaceDialog
 from noveltrans.gui.jobs import job_registry
 from noveltrans.gui.keep_awake import track_worker
@@ -214,9 +214,10 @@ class TranslateTab(QWidget):
             "Xoá toàn bộ bản dịch hiện có rồi dịch lại (dùng khi đổi engine/cách dịch tên)."
         )
         self.retranslate_button.clicked.connect(self._retranslate_all)
-        self.find_replace_button = QPushButton("Tìm & thay thế")
+        self.find_replace_button = QPushButton("Tìm && thay thế")
         self.find_replace_button.setToolTip(
-            "Thay thế hàng loạt trong bản dịch/bản gốc (ví dụ: sửa một tên nhân vật)."
+            "Tìm trong bản dịch/bản gốc rồi thay tất cả, hoặc duyệt từng chỗ để chọn "
+            "thay hay bỏ qua (ví dụ: sửa một tên nhân vật)."
         )
         self.find_replace_button.clicked.connect(self._open_find_replace)
         self.names_button = QPushButton("👤 Tên riêng")
@@ -727,6 +728,9 @@ class TranslateTab(QWidget):
         dialog = FindReplaceDialog(self.project, self._preview_idx, self)
         dialog.applied.connect(self._on_replacements_applied)
         dialog.chapter_activated.connect(self._jump_to_match)
+        dialog.flush_requested.connect(self._flush_pane_edits)
+        dialog.match_activated.connect(self._show_match)
+        dialog.chapter_replaced.connect(self._on_chapter_updated)
         dialog.finished.connect(lambda _result: setattr(self, "_find_dialog", None))
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self._find_dialog = dialog
@@ -783,6 +787,50 @@ class TranslateTab(QWidget):
         # first keystroke on the sentence they came to fix lands in the search box.
         self.window().activateWindow()
         view.setFocus()
+
+    def _flush_pane_edits(self) -> None:
+        self._save_preview_edits()
+        self._save_original_edits()
+
+    def _show_match(self, index: int, field: str, start: int, length: int) -> None:
+        """Select one exact match for the dialog's walk; `start` is a raw field offset.
+
+        By position rather than `view.find`: the walk needs the Nth hit, not the next one
+        from the cursor, and Qt and `re` disagree on some case-insensitive matches. Focus
+        stays in the dialog, where the user is about to press Thay thế or Bỏ qua.
+        """
+        if self.project is None:
+            return
+        self._jump_to_chapter(index)
+        chapter = self.project.chapter(index)
+        if chapter is None:
+            return
+        # Reload even when the chapter was already open: saving strips whitespace the
+        # pane still shows, and that would put the selection a few characters off.
+        self._load_preview(chapter)
+        if self._find_dialog is not None:
+            self._find_dialog.set_current_chapter(index)
+        if field in (FIELD_TRANSLATED, FIELD_TRANSLATED_TITLE):
+            view, title = self.translated_view, chapter.translated_title
+        else:
+            view, title = self.original_view, chapter.title
+        if view.document().isEmpty():
+            return  # a translated title without a body is not shown in the pane
+        text = getattr(chapter, field) or ""
+        lead = f"{title}\n\n" if field in (FIELD_TRANSLATED, FIELD_CONTENT) else ""
+        cursor = view.textCursor()
+        cursor.setPosition(self._pane_position(lead + text[:start]))
+        cursor.setPosition(
+            self._pane_position(lead + text[: start + length]),
+            QTextCursor.MoveMode.KeepAnchor,
+        )
+        view.setTextCursor(cursor)
+        view.centerCursor()
+
+    @staticmethod
+    def _pane_position(prefix: str) -> int:
+        """Qt cursor position after `prefix`: UTF-16 units, with CRLF as one break."""
+        return len(prefix.replace("\r\n", "\n").encode("utf-16-le")) // 2
 
     def _jump_to_chapter(self, index: int) -> None:
         """Open a chapter in the preview panes, from a dialog's list.

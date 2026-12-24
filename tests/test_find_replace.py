@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import pytest
+
 from noveltrans.find_replace import (
+    ALL_FIELDS,
     FIELD_CONTENT,
     FIELD_TITLE,
     FIELD_TRANSLATED,
     FIELD_TRANSLATED_TITLE,
+    MatchWalk,
     apply_to_text,
     chapter_count,
+    find_next,
+    rebase,
     scan,
     total_matches,
 )
@@ -110,3 +116,133 @@ class TestScan:
         matches = scan(chapters, "a", "b", [FIELD_TRANSLATED], case_sensitive=True)
         assert total_matches(matches) == 4
         assert chapter_count(matches) == 2
+
+
+class _Text:
+    """Chapter text a walk reads and writes, standing in for the project."""
+
+    def __init__(self, chapters):
+        self.chapters = {c.index: c for c in chapters}
+        self.writes = 0
+
+    def read(self, index, field):
+        chapter = self.chapters.get(index)
+        return None if chapter is None else getattr(chapter, field)
+
+    def write(self, index, field, text):
+        self.writes += 1
+        setattr(self.chapters[index], field, text)
+
+    def walk(self, search, replacement, *, case_sensitive=False):
+        matches = scan(
+            self.chapters.values(), search, replacement, ALL_FIELDS, case_sensitive=case_sensitive
+        )
+        return MatchWalk(
+            matches, search, replacement,
+            case_sensitive=case_sensitive, read=self.read, write=self.write,
+        )
+
+
+class TestRebase:
+    def test_unchanged(self):
+        assert rebase("abcdef", "abcdef", 2, 4) == (2, True)
+
+    def test_edit_before_shifts(self):
+        assert rebase("abcdef", "XXabcdef", 2, 4) == (4, True)
+
+    def test_edit_after_leaves_it(self):
+        assert rebase("abcdef", "abcdefXX", 2, 4) == (2, True)
+
+    def test_edit_touching_the_span(self):
+        assert rebase("abcdef", "abXdef", 2, 4) == (2, False)
+
+    def test_empty_span_after_a_deletion(self):
+        assert rebase("abcdef", "Xabcdef", 3, 3) == (4, True)
+
+
+class TestMatchWalk:
+    @pytest.mark.parametrize(
+        ("text", "search", "replacement"),
+        [
+            ("Phong, phong và PHONG", "phong", "Vân"),
+            ("Phong gặp Phong", "Phong", "Lâm Phong"),  # must not find its own output
+            ("aaaaa", "aa", "a"),
+            ("một hai một", "một", ""),
+        ],
+    )
+    def test_replacing_everything_equals_the_bulk_result(self, text, search, replacement):
+        store = _Text([_chapter(0, translated=text)])
+        walk = store.walk(search, replacement)
+        while walk.current:
+            assert walk.replace()
+        assert store.read(0, "translated") == apply_to_text(text, search, replacement, False)[0]
+
+    def test_mixed_decisions_across_fields_and_chapters_in_reading_order(self):
+        store = _Text([
+            _chapter(0, translated_title="X0", translated="X1 X2"),
+            _chapter(3, translated="X3", content="X4"),
+        ])
+        walk = store.walk("X", "Y")
+        seen = []
+        while walk.current:
+            hit = walk.current
+            seen.append((hit.index, hit.field, hit.start))
+            (walk.replace if len(seen) % 2 else walk.skip)()
+        assert seen == [
+            (0, "translated_title", 0), (0, "translated", 0), (0, "translated", 3),
+            (3, "translated", 0), (3, "content", 0),
+        ]
+        assert store.read(0, "translated_title") == "Y0"
+        assert store.read(0, "translated") == "X1 Y2"
+        assert (store.read(3, "translated"), store.read(3, "content")) == ("X3", "Y4")
+        assert (walk.replaced, walk.skipped) == (3, 2)
+
+    @pytest.mark.parametrize("replacement", ["Vân", "", "Lâm Phong"])
+    def test_back_undoes_every_step_with_the_original_case(self, replacement):
+        store = _Text([_chapter(0, translated="Phong PHONG phong")])
+        walk = store.walk("phong", replacement)
+        walk.replace(), walk.skip(), walk.replace()
+        assert walk.current is None
+        for _ in range(3):
+            assert walk.back()
+        assert store.read(0, "translated") == "Phong PHONG phong"
+        assert walk.current.start == 0
+        assert (walk.replaced, walk.skipped, walk.can_go_back) == (0, 0, False)
+
+    def test_an_edited_match_is_not_written(self):
+        store = _Text([_chapter(0, translated="Phong rồi Phong")])
+        walk = store.walk("Phong", "Vân")
+        store.chapters[0].translated = "Phượng rồi Phong"
+        assert not walk.replace()
+        assert store.writes == 0
+        assert walk.current.start == 11  # moved to the surviving match
+
+    def test_an_edit_elsewhere_is_kept(self):
+        store = _Text([_chapter(0, translated="Phong rồi Phong")])
+        walk = store.walk("Phong", "Vân")
+        store.chapters[0].translated = "Và Phong rồi Phong"
+        assert walk.replace()
+        assert store.read(0, "translated") == "Và Vân rồi Phong"
+        store.chapters[0].translated += " nữa"
+        assert walk.back()
+        assert store.read(0, "translated") == "Và Phong rồi Phong nữa"
+
+    def test_back_refuses_when_the_replacement_was_edited(self):
+        store = _Text([_chapter(0, translated="Phong đến")])
+        walk = store.walk("Phong", "Vân")
+        walk.replace()
+        store.chapters[0].translated = "Vũ đến"
+        assert not walk.back()
+        assert store.read(0, "translated") == "Vũ đến"
+        assert walk.replaced == 1
+
+    def test_a_deleted_chapter_is_passed_over(self):
+        store = _Text([_chapter(0, translated="Phong"), _chapter(1, translated="Phong")])
+        walk = store.walk("Phong", "Vân")
+        del store.chapters[0]
+        assert not walk.replace()
+        assert walk.current.index == 1
+
+    def test_case_flag_with_vietnamese_letters(self):
+        assert find_next("Đao", "đ", 0, case_sensitive=False) == (0, 1)
+        assert find_next("Đao", "đ", 0, case_sensitive=True) is None
