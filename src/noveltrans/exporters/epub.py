@@ -1,4 +1,4 @@
-"""EPUB exporter via ebooklib — cover-less EPUB3 with a working TOC."""
+"""EPUB exporter via ebooklib — EPUB3 with a working TOC and an optional cover."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from pathlib import Path
 from ebooklib import epub
 
 from noveltrans.errors import ExportError
-from noveltrans.exporters.base import Exporter, meta_text, source_note
+from noveltrans.exporters.base import Exporter, meta_text, original_title, source_note
 from noveltrans.models import Chapter, NovelMeta
 
 _LANG_BY_TRANSLATION = {True: None, False: "zh"}  # None -> set from target lang
@@ -26,6 +26,7 @@ class EpubExporter(Exporter):
         out_path: Path,
         use_translation: bool = True,
         number_chapters: bool = False,
+        cover: bytes | None = None,
     ) -> Path:
         included, skipped = self.split_available(chapters, use_translation, number_chapters)
         if not included:
@@ -42,12 +43,16 @@ class EpubExporter(Exporter):
 
         # --- intro page
         intro_html = [f"<h1>{html.escape(title)}</h1>"]
-        if use_translation and meta.translated_title:
-            intro_html.append(f"<p><i>Tên gốc: {html.escape(meta.title)}</i></p>")
+        original = original_title(meta, title)
+        if original:
+            intro_html.append(f"<p><i>Tên gốc: {html.escape(original)}</i></p>")
         if meta.author:
             intro_html.append(f"<p><b>{html.escape(meta.author)}</b></p>")
-        if description:
-            intro_html.append(f"<p>{html.escape(description)}</p>")
+        intro_html += [
+            f"<p>{html.escape(line.strip())}</p>"
+            for line in description.splitlines()
+            if line.strip()
+        ]
         note = source_note(meta)
         if note:
             intro_html.append(f"<p><i>{html.escape(note)}</i></p>")
@@ -74,7 +79,26 @@ class EpubExporter(Exporter):
         book.add_item(epub.EpubNcx())
         book.add_item(epub.EpubNav())
         book.spine = ["nav", *items]
+        if cover:
+            book.spine.insert(0, self._add_cover(book, cover, language))
 
         out_path = Path(out_path)
         epub.write_epub(str(out_path), book)
         return out_path
+
+    @staticmethod
+    def _add_cover(book: epub.EpubBook, cover: bytes, language: str) -> epub.EpubHtml:
+        """Add the cover image and its page; returns the page, for the front of the spine.
+
+        `set_cover` marks the image for both EPUB3 and EPUB2 readers. The page is ours
+        because ebooklib's own is `linear="no"` (skipped when paging) and loses its
+        stylesheet on write, letting a large image run off the screen.
+        """
+        book.set_cover("cover.jpg", cover, create_page=False)
+        page = epub.EpubHtml(uid="cover", title="Bìa", file_name="cover.xhtml", lang=language)
+        page.content = (
+            '<div style="text-align: center; margin: 0; padding: 0;">'
+            '<img src="cover.jpg" alt="Bìa" style="max-width: 100%; max-height: 100vh;"/></div>'
+        )
+        book.add_item(page)
+        return page

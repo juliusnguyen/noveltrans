@@ -68,6 +68,13 @@ class NovelMeta:
     # User override for how the title appears on video output — the point is dropping a
     # source tag like "[ĐM/EDIT] " without editing the scraped metadata. See display_name().
     display_title: str = ""
+    # The user's own description, used as written everywhere and never translated. Its own
+    # field because a re-scan rewrites `description` and a translation run rewrites
+    # `translated_description`. None = never edited; "" = deliberately blank.
+    display_description: str | None = None
+    # Framing of the EPUB cover, {"focus": [fx, fy], "zoom": z}, applied at export to the
+    # image kept in the project folder (storage.project.EPUB_COVER_FILE). {} = no cover.
+    epub_cover: dict = field(default_factory=dict)
     # The pinned filename stem for everything this novel generates. Empty means "still
     # derived from the titles", which is what every project made before feature 074 has —
     # see slug_name(), which is the ONLY thing that should ever read this.
@@ -140,6 +147,22 @@ class NovelMeta:
             if text:
                 return text
         return ""
+
+    def shown_description(self) -> str:
+        """The description to show: the user's own, else the translation, else the original."""
+        if self.display_description is not None:
+            return self.display_description
+        return self.translated_description or self.description
+
+    def prompt_description(self) -> str:
+        """The description to put in an AI prompt.
+
+        Unlike `shown_description` it never falls back to the original: an untranslated
+        novel must not feed Chinese text into a Vietnamese prompt.
+        """
+        if self.display_description is not None:
+            return self.display_description
+        return self.translated_description
 
     def novel_label(self, *, with_source: bool = True) -> str:
         """How this novel is named wherever it is listed: translation, original, source.

@@ -4171,11 +4171,11 @@ class VideoTab(QWidget):
             return
         from noveltrans.tts.tags import build_thumbnail_image_prompt
 
-        meta = self.project.meta
+        meta = self.project.reload_meta()  # a description edited in the Tải truyện tab
         prompt = build_thumbnail_image_prompt(
             vn_title=meta.display_name(),
             original_title=meta.title,
-            vn_description=meta.translated_description,
+            vn_description=meta.prompt_description(),
             tagline=self.tagline_edit.text().strip(),
         )
         self.image_prompt_button.setEnabled(False)

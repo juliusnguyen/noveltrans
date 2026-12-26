@@ -1,3 +1,6 @@
+import re
+import zipfile
+
 import pytest
 from docx import Document
 from ebooklib import epub
@@ -259,3 +262,104 @@ class TestSourceNote:
     def test_scraped_export_still_prints_the_source(self, tmp_path, meta, chapters):
         out = get_exporter("markdown").export(meta, chapters, tmp_path / "s.md")
         assert "Nguồn: https://example.com/novel/1" in out.read_text(encoding="utf-8")
+
+
+def _front_text(path) -> str:
+    """Everything a reader sees before chapter one, whatever the format."""
+    if path.suffix == ".docx":
+        return "\n".join(p.text for p in Document(str(path)).paragraphs)
+    if path.suffix == ".epub":
+        with zipfile.ZipFile(path) as archive:
+            return archive.read("EPUB/intro.xhtml").decode("utf-8")
+    return path.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("name", ["markdown", "docx", "epub"])
+class TestUserEditedInfo:
+    """Feature 145: a renamed novel and an edited description reach the exported book."""
+
+    def _export(self, name, tmp_path, meta, chapters, **kwargs):
+        exporter = get_exporter(name)
+        return exporter.export(meta, chapters, tmp_path / f"b{exporter.extension}", **kwargs)
+
+    @pytest.mark.parametrize("use_translation", [True, False])
+    def test_the_new_name_wins_in_both_editions(
+        self, tmp_path, meta, chapters, name, use_translation
+    ):
+        meta.title, meta.translated_title, meta.display_title = "原名", "Tên Dịch", "Tên Mới"
+        out = self._export(name, tmp_path, meta, chapters, use_translation=use_translation)
+        text = _front_text(out)
+        assert "Tên Mới" in text
+        assert "Tên Dịch" not in text
+        assert "Tên gốc: 原名" in text
+        if name == "epub":
+            book = epub.read_epub(str(out))
+            assert book.get_metadata("DC", "title")[0][0] == "Tên Mới"
+        if name == "docx":
+            assert Document(str(out)).core_properties.title == "Tên Mới"
+
+    def test_a_blank_name_is_no_name(self, tmp_path, meta, chapters, name):
+        meta.translated_title, meta.display_title = "Tên Dịch", "  "
+        assert "Tên Dịch" in _front_text(self._export(name, tmp_path, meta, chapters))
+
+    def test_a_vietnamese_source_does_not_print_its_tagged_title(
+        self, tmp_path, meta, chapters, name
+    ):
+        meta.title, meta.display_title, meta.source_lang = "[ĐM/EDIT] X", "X", "vi"
+        out = self._export(name, tmp_path, meta, chapters, use_translation=False)
+        assert "Tên gốc" not in _front_text(out)
+        assert "ĐM/EDIT" not in _front_text(out)
+
+    def test_an_original_export_without_a_rename_is_unchanged(
+        self, tmp_path, meta, chapters, name
+    ):
+        meta.translated_title = "Tên Dịch"
+        text = _front_text(self._export(name, tmp_path, meta, chapters, use_translation=False))
+        assert meta.title in text and "Tên gốc" not in text
+
+    @pytest.mark.parametrize("use_translation", [True, False])
+    def test_the_edited_description_wins(self, tmp_path, meta, chapters, name, use_translation):
+        meta.translated_title, meta.translated_description = "Tên Dịch", "Mô tả đã dịch."
+        meta.display_description = "Dòng một.\n\nDòng <hai>."
+        out = self._export(name, tmp_path, meta, chapters, use_translation=use_translation)
+        text = _front_text(out)
+        assert "Dòng một." in text
+        assert "Mô tả đã dịch." not in text and "Mô tả ngắn." not in text
+        if name == "epub":
+            assert "<p>Dòng một.</p>" in text and "<p>Dòng &lt;hai&gt;.</p>" in text
+
+    def test_a_description_can_be_left_out(self, tmp_path, meta, chapters, name):
+        meta.display_description = ""
+        assert "Mô tả ngắn." not in _front_text(self._export(name, tmp_path, meta, chapters))
+
+    def test_a_cover_is_accepted_by_every_format(self, tmp_path, meta, chapters, name):
+        assert self._export(name, tmp_path, meta, chapters, cover=b"jpeg").is_file()
+
+
+class TestEpubCover:
+    def _parts(self, path):
+        with zipfile.ZipFile(path) as archive:
+            files = {n: archive.read(n) for n in archive.namelist()}
+        return files, files["EPUB/content.opf"].decode("utf-8")
+
+    def test_cover_is_declared_for_epub2_and_epub3_and_comes_first(
+        self, tmp_path, meta, chapters
+    ):
+        out = get_exporter("epub").export(
+            meta, chapters, tmp_path / "b.epub", use_translation=False, cover=b"jpeg-bytes"
+        )
+        files, opf = self._parts(out)
+        assert files["EPUB/cover.jpg"] == b"jpeg-bytes"
+        assert 'properties="cover-image"' in opf
+        assert 'name="cover"' in opf and 'content="cover-img"' in opf
+        spine = re.findall(r"<itemref ([^>]*)>", opf)
+        assert 'idref="cover"' in spine[0] and 'linear="no"' not in spine[0]
+        page = files["EPUB/cover.xhtml"].decode("utf-8")
+        assert 'src="cover.jpg"' in page and "max-width: 100%" in page
+        assert "cover.xhtml" not in files["EPUB/nav.xhtml"].decode("utf-8")
+        assert "cover.xhtml" not in files["EPUB/toc.ncx"].decode("utf-8")
+
+    def test_no_cover_leaves_no_trace(self, tmp_path, meta, chapters):
+        files, opf = self._parts(get_exporter("epub").export(meta, chapters, tmp_path / "b.epub"))
+        assert "cover" not in opf
+        assert not [n for n in files if "cover" in n]

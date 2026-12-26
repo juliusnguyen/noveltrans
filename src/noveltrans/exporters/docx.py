@@ -8,7 +8,7 @@ from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 
 from noveltrans.errors import ExportError
-from noveltrans.exporters.base import Exporter, meta_text, source_note
+from noveltrans.exporters.base import Exporter, meta_text, original_title, source_note
 from noveltrans.models import Chapter, NovelMeta
 
 
@@ -24,6 +24,7 @@ class DocxExporter(Exporter):
         out_path: Path,
         use_translation: bool = True,
         number_chapters: bool = False,
+        cover: bytes | None = None,
     ) -> Path:
         included, skipped = self.split_available(chapters, use_translation, number_chapters)
         if not included:
@@ -41,8 +42,9 @@ class DocxExporter(Exporter):
         run.bold = True
         run.font.size = None  # keep default style; Word scales Heading nicely
         title_par.style = document.styles["Title"]
-        if use_translation and meta.translated_title:
-            original_par = document.add_paragraph(f"Tên gốc: {meta.title}")
+        original = original_title(meta, title)
+        if original:
+            original_par = document.add_paragraph(f"Tên gốc: {original}")
             original_par.alignment = WD_ALIGN_PARAGRAPH.CENTER
         if meta.author:
             author_par = document.add_paragraph(meta.author)

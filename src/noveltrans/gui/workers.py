@@ -19,6 +19,7 @@ from PySide6.QtCore import QThread, Signal
 
 from noveltrans.epub_import import read_epub
 from noveltrans.errors import (
+    CoverError,
     DailyLimitError,
     NovelTransError,
     RateLimitedError,
@@ -2030,7 +2031,7 @@ class TagsWorker(QThread):
                 vn_title=meta.display_name(),
                 original_title=meta.title,
                 author=meta.translated_author or meta.author,
-                vn_description=meta.translated_description,
+                vn_description=meta.prompt_description(),
             )
             try:
                 raw = translator.complete(prompt)
@@ -4163,6 +4164,7 @@ class ExportWorker(QThread):
 
     finished_ok = Signal(str)  # written file path
     failed = Signal(str)
+    warned = Signal(str)  # the book is still written, but something was left out
 
     def __init__(
         self,
@@ -4186,12 +4188,19 @@ class ExportWorker(QThread):
         project = NovelProject.open(self.project_path)
         try:
             exporter = get_exporter(self.exporter_name)
+            cover = None
+            if self.exporter_name == "epub":
+                try:
+                    cover = project.epub_cover_jpeg()
+                except CoverError as exc:
+                    self.warned.emit(f"File được xuất không có bìa. {exc}")
             written = exporter.export(
                 project.meta,
                 project.chapters(),
                 self.out_path,
                 use_translation=self.use_translation,
                 number_chapters=self.number_chapters,
+                cover=cover,
             )
             self.finished_ok.emit(str(written))
         except NovelTransError as exc:
