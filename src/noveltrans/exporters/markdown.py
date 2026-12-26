@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from noveltrans.errors import ExportError
-from noveltrans.exporters.base import Exporter, meta_text, source_note
+from noveltrans.exporters.base import Exporter, meta_text, original_title, source_note
 from noveltrans.models import Chapter, NovelMeta
 
 
@@ -21,6 +21,7 @@ class MarkdownExporter(Exporter):
         out_path: Path,
         use_translation: bool = True,
         number_chapters: bool = False,
+        cover: bytes | None = None,
     ) -> Path:
         included, skipped = self.split_available(chapters, use_translation, number_chapters)
         if not included:
@@ -28,8 +29,9 @@ class MarkdownExporter(Exporter):
 
         title, description = meta_text(meta, use_translation)
         lines: list[str] = [f"# {title}", ""]
-        if use_translation and meta.translated_title:
-            lines += [f"*Tên gốc: {meta.title}*", ""]
+        original = original_title(meta, title)
+        if original:
+            lines += [f"*Tên gốc: {original}*", ""]
         if meta.author:
             lines += [f"**Tác giả:** {meta.author}", ""]
         if description:

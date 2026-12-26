@@ -9,9 +9,11 @@ cancelled rather than abandoned on quit.
 from __future__ import annotations
 
 import sqlite3
+import zipfile
 from pathlib import Path
 
 import pytest
+from PIL import Image
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QMessageBox
 
@@ -449,3 +451,106 @@ def test_the_database_is_snapshotted_not_copied(tab_with_project):
     assert item.size > 0
     # And it is a real database, not a truncated file.
     assert sqlite3.sqlite_version  # sanity: sqlite is available to have made it
+
+
+class TestEpubCoverRow:
+    """Feature 145: choosing, framing and removing the EPUB cover."""
+
+    @pytest.fixture
+    def tab(self, tab_with_project, tmp_path, monkeypatch):
+        tab = tab_with_project
+        tab.format_combo.setCurrentIndex(tab.format_combo.findData("epub"))
+        Image.new("RGB", (900, 900), "red").save(tmp_path / "pick.png")
+        monkeypatch.setattr(
+            te.QFileDialog, "getOpenFileName", lambda *a, **k: (str(tmp_path / "pick.png"), "")
+        )
+        self.warnings = []
+        monkeypatch.setattr(te.QMessageBox, "warning", lambda *a, **k: self.warnings.append(a[2]))
+        self._answer(monkeypatch, te.QDialog.DialogCode.Accepted)
+        return tab
+
+    def _answer(self, monkeypatch, code, zoom=100):
+        def fake_exec(dialog):
+            dialog.zoom_slider.setValue(zoom)
+            return code
+
+        monkeypatch.setattr(te.EpubCoverDialog, "exec", fake_exec)
+
+    def _buttons(self, tab):
+        return [
+            button.isEnabled()
+            for button in (
+                tab.cover_choose_button, tab.cover_adjust_button, tab.cover_remove_button
+            )
+        ]
+
+    def test_only_shown_for_epub(self, tab):
+        assert tab._options_form.isRowVisible(tab.cover_row)
+        tab.format_combo.setCurrentIndex(tab.format_combo.findData("docx"))
+        assert not tab._options_form.isRowVisible(tab.cover_row)
+
+    def test_choose_adjust_remove(self, tab, monkeypatch):
+        assert self._buttons(tab) == [True, False, False]
+        tab._choose_cover()
+        assert self._buttons(tab) == [True, True, True]
+        assert not tab.cover_thumb.pixmap().isNull()
+
+        self._answer(monkeypatch, te.QDialog.DialogCode.Accepted, zoom=150)
+        tab._adjust_cover()
+        assert tab.project.reload_meta().epub_cover["zoom"] == 1.5
+
+        monkeypatch.setattr(
+            te.QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes
+        )
+        tab._remove_cover()
+        assert self._buttons(tab) == [True, False, False]
+        assert not tab.project.epub_cover_path.exists()
+
+    def test_cancel_writes_nothing(self, tab, monkeypatch):
+        self._answer(monkeypatch, te.QDialog.DialogCode.Rejected)
+        tab._choose_cover()
+        assert tab.project.reload_meta().epub_cover == {}
+        assert not tab.project.epub_cover_path.exists()
+
+    def test_a_file_that_is_not_an_image_keeps_the_old_cover(self, tab, tmp_path):
+        tab._choose_cover()
+        before = tab.project.epub_cover_path.read_bytes()
+        (tmp_path / "pick.png").write_bytes(b"junk")
+        tab._choose_cover()
+        assert len(self.warnings) == 1
+        assert tab.project.epub_cover_path.read_bytes() == before
+
+    def test_locked_while_a_push_runs(self, tab):
+        tab._choose_cover()
+        tab._set_push_running(True)
+        assert self._buttons(tab) == [False, False, False]
+        tab._set_push_running(False)
+        assert self._buttons(tab) == [True, True, True]
+
+    def _export(self, tab, tmp_path, qapp):
+        """Run a real ExportWorker on this thread, wired as _start_export wires it."""
+        tab.project.save_content(0, "Nội dung.")
+        out = tmp_path / "out.epub"
+        worker = te.ExportWorker(tab.project.path, "epub", out, use_translation=False)
+        worker.warned.connect(tab._on_export_warning)
+        worker.finished_ok.connect(tab._on_finished)
+        worker.failed.connect(tab._on_failed)
+        worker.run()
+        with zipfile.ZipFile(out) as archive:
+            return archive.namelist()
+
+    def test_the_worker_puts_the_cover_in_the_book(self, tab, tmp_path, qapp):
+        tab._choose_cover()
+        assert "EPUB/cover.jpg" in self._export(tab, tmp_path, qapp)
+        assert "⚠️" not in tab.status_label.text()
+
+    def test_a_lost_cover_still_exports_and_says_so(self, tab, tmp_path, qapp):
+        tab._choose_cover()
+        tab.project.epub_cover_path.unlink()
+        assert "EPUB/cover.jpg" not in self._export(tab, tmp_path, qapp)
+        assert "Đã xuất" in tab.status_label.text()
+        assert "không có bìa" in tab.status_label.text()
+        tab._refresh_cover()
+        assert "⚠️" in tab.cover_note.text()
+        tab._adjust_cover()
+        assert self.warnings

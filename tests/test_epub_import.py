@@ -349,3 +349,21 @@ def test_our_own_export_reads_back(tmp_path):
         (c.title, c.content) for c in chapters
     ]
     assert [c.selected for c in book.chapters] == [False, True, True, True]
+
+
+def test_our_own_export_with_a_cover_imports_the_same_chapters(tmp_path):
+    meta = NovelMeta(url="local://x", site="local", title="T", source_lang="vi")
+    chapters = [
+        Chapter(index=i, title=f"Chương {i + 1}", url="", content=f"Nội dung {i}.")
+        for i in range(2)
+    ]
+
+    def selected(name, cover):
+        path = tmp_path / name
+        EpubExporter().export(meta, chapters, path, use_translation=False, cover=cover)
+        return [row for row in rows(read_epub(path)) if row[2]]
+
+    assert selected("b.epub", b"jpeg") == selected("a.epub", None)
+    assert [title for title, _text, _on in selected("b.epub", b"jpeg")] == [
+        "Chương 1", "Chương 2",
+    ]

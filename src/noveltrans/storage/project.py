@@ -4,6 +4,7 @@ Layout:
     <library_dir>/<slug>-<hash8>/
         meta.json      # NovelMeta + created_at
         chapters.db    # SQLite, one row per chapter
+        epub_cover.jpg # the EPUB cover's uncropped picture, once one is chosen
         exports/       # default output dir for exporters
 """
 
@@ -11,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import sqlite3
 from collections.abc import Iterable
@@ -38,6 +40,7 @@ from noveltrans.models import (
 META_FILE = "meta.json"
 DB_FILE = "chapters.db"
 EXPORTS_DIR = "exports"
+EPUB_COVER_FILE = "epub_cover.jpg"
 
 # `PRAGMA user_version`, previously unused (0 in every project in the library) and claimed
 # here as a one-shot repair marker. Bump it only to make an EXISTING repair run again;
@@ -1433,6 +1436,67 @@ class NovelProject:
         `<stem>.upload.json` stay put and stay findable.
         """
         self.rename_novel(title, pin_slug=self.meta.slug_name())
+
+    def _update_meta(self, **fields) -> None:
+        """Set these meta fields, in memory and in meta.json, leaving every other key alone."""
+        for name, value in fields.items():
+            setattr(self.meta, name, value)
+        meta_path = self.path / META_FILE
+        data = json.loads(meta_path.read_text(encoding="utf-8"))
+        data.update(fields)
+        meta_path.write_text(
+            json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+
+    def save_display_description(self, text: str | None) -> None:
+        """Keep the user's own description; None goes back to the scraped/translated one."""
+        self._update_meta(display_description=text)
+
+    # ------------------------------------------------------------ EPUB cover
+
+    @property
+    def epub_cover_path(self) -> Path:
+        return self.path / EPUB_COVER_FILE
+
+    @property
+    def has_epub_cover(self) -> bool:
+        """meta.json decides, not the file: a file with no framing is a leftover."""
+        return bool(self.meta.epub_cover) and isinstance(self.meta.epub_cover, dict)
+
+    def save_epub_cover(self, focus, zoom, image=None) -> None:
+        """Save the cover's framing and, when `image` (PIL) is given, the picture itself.
+
+        The picture is written aside and swapped in, so a failed write leaves the previous
+        cover whole. The `.tmp` name also keeps it out of a OneDrive push.
+        """
+        if image is not None:
+            tmp = self.epub_cover_path.with_name(EPUB_COVER_FILE + ".tmp")
+            try:
+                image.save(tmp, "JPEG", quality=92)
+                os.replace(tmp, self.epub_cover_path)
+            finally:
+                tmp.unlink(missing_ok=True)
+        self._update_meta(epub_cover={"focus": list(focus), "zoom": zoom})
+
+    def clear_epub_cover(self) -> None:
+        self._update_meta(epub_cover={})
+        try:
+            self.epub_cover_path.unlink(missing_ok=True)
+        except OSError:
+            pass  # held open elsewhere; without the meta entry it is no longer a cover
+
+    def epub_cover_jpeg(self, draft: tuple[int, int] | None = None) -> bytes | None:
+        """The cover cut to its framing, or None when the novel has none.
+
+        Raises CoverError when a cover was chosen but its picture is missing or damaged.
+        """
+        from noveltrans.epub_cover import normalise_cover, render_cover
+
+        if not self.has_epub_cover:
+            return None
+        framing = self.meta.epub_cover
+        image = normalise_cover(self.epub_cover_path, draft)
+        return render_cover(image, framing.get("focus"), framing.get("zoom"))
 
     def pin_slug(self, slug: str) -> None:
         """Record the stem this novel's files are named after, if it has none yet.

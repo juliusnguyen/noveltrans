@@ -322,6 +322,13 @@ class TestDefaultExportName:
 
         assert default_export_name(self._meta(), True, ".docx") == "novel.docx"
 
+    def test_a_renamed_novel_wins_in_both_editions(self, qapp):
+        from noveltrans.gui.tab_export import default_export_name
+
+        meta = self._meta(translated_title="Đấu Phá", display_title="Tên Mới")
+        assert default_export_name(meta, True, ".epub") == "ten-moi.epub"
+        assert default_export_name(meta, False, ".epub") == "ten-moi.epub"
+
 
 class TestFormatDuration:
     def test_unset_is_blank(self):

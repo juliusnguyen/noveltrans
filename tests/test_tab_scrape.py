@@ -868,3 +868,61 @@ def test_a_running_epub_read_counts_as_busy(qapp):
     tab._epub_worker = Running()
     assert tab.has_running_workers()
     tab._epub_worker = None
+
+
+class TestEditDescription:
+    """Feature 145: "✏️ Sửa mô tả"."""
+
+    def _run(self, monkeypatch, act, accept=True):
+        from noveltrans.gui.description_dialog import DescriptionDialog
+
+        def fake_exec(dialog):
+            act(dialog)
+            return QDialog.DialogCode.Accepted if accept else QDialog.DialogCode.Rejected
+
+        monkeypatch.setattr(DescriptionDialog, "exec", fake_exec)
+
+    def _tab(self, qapp, library_dir):
+        tab = _tab_with_project(qapp, library_dir)
+        tab.project.save_meta_translation("Tên", "Dòng 1\r\nDòng\u00a02", "vi")
+        self.changed = []
+        tab.project_changed.connect(self.changed.append)
+        return tab
+
+    def test_disabled_until_a_novel_is_open(self, qapp, library_dir):
+        assert not ScrapeTab(AppConfig()).desc_button.isEnabled()
+        assert _tab_with_project(qapp, library_dir).desc_button.isEnabled()
+
+    def test_edit_then_restore(self, qapp, library_dir, monkeypatch):
+        tab = self._tab(qapp, library_dir)
+        self._run(monkeypatch, lambda d: d.edit.setPlainText("Của tôi\n"))
+        tab._edit_description()
+        assert tab.project.reload_meta().display_description == "Của tôi"
+        assert tab.desc_label.text() == "Của tôi"
+        assert self.changed == [str(tab.project.path)]
+
+        self._run(monkeypatch, lambda d: d.restore_button.click())
+        tab._edit_description()
+        assert tab.project.reload_meta().display_description is None
+        assert tab.desc_label.text().startswith("Dòng 1")
+
+    def test_a_blank_description_is_kept_blank(self, qapp, library_dir, monkeypatch):
+        tab = self._tab(qapp, library_dir)
+        self._run(monkeypatch, lambda d: d.edit.clear())
+        tab._edit_description()
+        assert tab.project.reload_meta().display_description == ""
+        assert tab.desc_label.text() == "—"
+
+    def test_ok_without_a_change_writes_nothing(self, qapp, library_dir, monkeypatch):
+        # Saving the untouched text would freeze it and hide every later translation.
+        tab = self._tab(qapp, library_dir)
+        self._run(monkeypatch, lambda d: None)
+        tab._edit_description()
+        assert tab.project.reload_meta().display_description is None
+        assert self.changed == []
+
+    def test_cancel_writes_nothing(self, qapp, library_dir, monkeypatch):
+        tab = self._tab(qapp, library_dir)
+        self._run(monkeypatch, lambda d: d.edit.setPlainText("X"), accept=False)
+        tab._edit_description()
+        assert tab.project.reload_meta().display_description is None

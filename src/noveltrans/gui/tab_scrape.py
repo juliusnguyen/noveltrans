@@ -8,6 +8,7 @@ from PySide6.QtCore import QItemSelectionModel, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QDialog,
     QFileDialog,
     QFormLayout,
     QFrame,
@@ -32,6 +33,7 @@ from noveltrans.chapter_insert import apply_insert, plan_insert
 from noveltrans.config import AppConfig
 from noveltrans.discord_unlock import valid_channel_url
 from noveltrans.epub_import import EpubBook
+from noveltrans.gui.description_dialog import DescriptionDialog
 from noveltrans.gui.epub_import_dialog import EpubImportDialog
 from noveltrans.gui.jobs import job_registry
 from noveltrans.gui.keep_awake import track_worker
@@ -193,12 +195,22 @@ class ScrapeTab(QWidget):
         title_layout.addWidget(self.title_label, stretch=1)
         title_layout.addWidget(self.rename_button, alignment=Qt.AlignmentFlag.AlignTop)
 
+        self.desc_button = QPushButton("✏️ Sửa mô tả")
+        self.desc_button.setToolTip("Sửa mô tả truyện (dùng khi xuất file)")
+        self.desc_button.setEnabled(False)
+        self.desc_button.clicked.connect(self._edit_description)
+        desc_row = QWidget()
+        desc_layout = QHBoxLayout(desc_row)
+        desc_layout.setContentsMargins(0, 0, 0, 0)
+        desc_layout.addWidget(self.desc_scroll, stretch=1)
+        desc_layout.addWidget(self.desc_button, alignment=Qt.AlignmentFlag.AlignTop)
+
         meta_box = QGroupBox("Thông tin truyện")
         meta_form = QFormLayout(meta_box)
         meta_form.addRow("Tên truyện:", title_row)
         meta_form.addRow("Tác giả:", self.author_label)
         meta_form.addRow("Số chương:", self.count_label)
-        meta_form.addRow("Mô tả:", self.desc_scroll)
+        meta_form.addRow("Mô tả:", desc_row)
 
         # --- chapter table
         self.model = ChapterTableModel(self)
@@ -1155,6 +1167,17 @@ class ScrapeTab(QWidget):
         # its parts table and re-read its sidecars under the new name.
         self.project_changed.emit(str(self.project.path))
 
+    def _edit_description(self) -> None:
+        if self.project is None:
+            return
+        # Fresh from disk: a translation run may have filled the description since.
+        dialog = DescriptionDialog(self.project.reload_meta(), self)
+        if dialog.exec() != QDialog.DialogCode.Accepted or not dialog.changed():
+            return
+        self.project.save_display_description(dialog.value())
+        self._show_meta(self.project.reload_meta())
+        self.project_changed.emit(str(self.project.path))
+
     def _workspace_busy(self) -> bool:
         """Is any job running in this novel's workspace? See VideoTab._workspace_busy."""
         widget = self.parent()
@@ -1173,12 +1196,11 @@ class ScrapeTab(QWidget):
         self.title_label.setText(meta.novel_label(with_source=False))
         self.rename_button.setEnabled(self.project is not None)
         self.author_label.setText(meta.author or "—")
-        if meta.translated_description:
-            self.desc_label.setText(meta.translated_description)
-            self.desc_label.setToolTip(meta.description)  # original on hover
-        else:
-            self.desc_label.setText(meta.description or "—")
-            self.desc_label.setToolTip("")
+        self.desc_button.setEnabled(self.project is not None)
+        shown = meta.shown_description()
+        self.desc_label.setText(shown or "—")
+        # original on hover, when it is not what is already on screen
+        self.desc_label.setToolTip(meta.description if shown != meta.description else "")
         # `_show_meta` is the single point where fresh meta reaches the UI — on load, and
         # again from `showEvent` once a translation run has filled `translated_title`. So
         # this is the one place that can keep the tab label from going stale. The host's

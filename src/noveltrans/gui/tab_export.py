@@ -10,10 +10,11 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import QUrl
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QDialog,
     QFileDialog,
     QFormLayout,
     QGroupBox,
@@ -28,7 +29,11 @@ from PySide6.QtWidgets import (
 )
 
 from noveltrans.config import AppConfig
+from noveltrans.epub_cover import normalise_cover
+from noveltrans.errors import CoverError
 from noveltrans.exporters import EXPORTER_NAMES, get_exporter
+from noveltrans.exporters.base import meta_text
+from noveltrans.gui.epub_cover_dialog import EpubCoverDialog
 from noveltrans.gui.jobs import job_registry
 from noveltrans.gui.keep_awake import track_worker
 from noveltrans.gui.widgets import PauseButton, ProjectPicker
@@ -36,6 +41,8 @@ from noveltrans.gui.workers import ExportWorker, OneDrivePushWorker
 from noveltrans.models import NovelMeta
 from noveltrans.storage import NovelProject
 from noveltrans.storage.project import slugify
+
+COVER_THUMB_SIZE = (48, 72)
 
 
 def default_export_name(meta: NovelMeta, use_translation: bool, extension: str) -> str:
@@ -47,14 +54,11 @@ def default_export_name(meta: NovelMeta, use_translation: bool, extension: str) 
     when the user has set one, because that is their own name for the translated work and
     beats a machine translation still carrying a "[ĐM/EDIT] " tag.
 
-    Still keyed to the toggle. Exporting the original text and getting a Vietnamese
-    filename would misdescribe the file.
+    The same title the exporters print inside the book, so the two always agree: the
+    user's name wins in both editions, and without one the original text keeps its
+    original title.
     """
-    if use_translation:
-        title = meta.display_title or meta.translated_title or meta.title
-    else:
-        title = meta.title
-    return slugify(title) + extension
+    return slugify(meta_text(meta, use_translation)[0]) + extension
 
 
 class ExportTab(QWidget):
@@ -64,6 +68,7 @@ class ExportTab(QWidget):
         self.project: NovelProject | None = None
         self._worker: ExportWorker | None = None
         self._last_export: str = ""
+        self._export_warning: str = ""
         self._push_worker: OneDrivePushWorker | None = None
         self._push_job = None
         self._push_total = 0
@@ -100,6 +105,11 @@ class ExportTab(QWidget):
         form.addRow("Nội dung:", lang_row)
         form.addRow("Tiêu đề chương:", self.number_checkbox)
 
+        self._options_form = form
+        self.cover_row = self._build_cover_row()
+        form.addRow("Ảnh bìa EPUB:", self.cover_row)
+        self.format_combo.currentIndexChanged.connect(lambda _index: self._refresh_cover())
+
         # --- summary + actions
         self.summary_label = QLabel("—")
         self.summary_label.setWordWrap(True)
@@ -126,6 +136,116 @@ class ExportTab(QWidget):
         layout.addWidget(self.status_label)
         layout.addWidget(self._build_onedrive_box())
         layout.addStretch()
+        self._refresh_cover()
+
+    # ------------------------------------------------------------ EPUB cover
+
+    def _build_cover_row(self) -> QWidget:
+        self._cover_locked = False  # an export or a push is reading the project folder
+        self.cover_thumb = QLabel()
+        self.cover_thumb.setFixedSize(*COVER_THUMB_SIZE)
+        self.cover_thumb.setScaledContents(True)
+        self.cover_note = QLabel("")
+        self.cover_note.setWordWrap(True)
+        self.cover_choose_button = QPushButton("Chọn ảnh…")
+        self.cover_choose_button.clicked.connect(self._choose_cover)
+        self.cover_adjust_button = QPushButton("Chỉnh khung…")
+        self.cover_adjust_button.clicked.connect(self._adjust_cover)
+        self.cover_remove_button = QPushButton("Gỡ bìa")
+        self.cover_remove_button.clicked.connect(self._remove_cover)
+
+        row = QWidget()
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.cover_thumb)
+        layout.addWidget(self.cover_choose_button)
+        layout.addWidget(self.cover_adjust_button)
+        layout.addWidget(self.cover_remove_button)
+        layout.addWidget(self.cover_note, stretch=1)
+        return row
+
+    def _refresh_cover(self) -> None:
+        """Show the row for EPUB only, with the novel's current cover."""
+        is_epub = self.format_combo.currentData() == "epub"
+        self._options_form.setRowVisible(self.cover_row, is_epub)
+        if not is_epub:
+            return
+        data, note = None, ""
+        if self.project is not None:
+            try:
+                data = self.project.epub_cover_jpeg(draft=(400, 400))
+                note = "" if data else "Chưa có ảnh bìa."
+            except CoverError as exc:
+                note = f"⚠️ {exc} Hãy chọn lại ảnh."
+        pixmap = QPixmap()
+        if data:
+            pixmap.loadFromData(data)
+        self.cover_thumb.setPixmap(pixmap)
+        self.cover_thumb.setVisible(bool(data))
+        self.cover_note.setText(note)
+        self._sync_cover_buttons()
+
+    def _sync_cover_buttons(self) -> None:
+        free = self.project is not None and not self._cover_locked
+        has_cover = free and self.project.has_epub_cover
+        self.cover_choose_button.setEnabled(free)
+        self.cover_adjust_button.setEnabled(has_cover)
+        self.cover_remove_button.setEnabled(has_cover)
+
+    def _lock_cover(self, locked: bool) -> None:
+        self._cover_locked = locked
+        self._sync_cover_buttons()
+
+    def _choose_cover(self) -> None:
+        if self.project is None:
+            return
+        path, _selected = QFileDialog.getOpenFileName(
+            self, "Chọn ảnh bìa EPUB", "", "Ảnh (*.jpg *.jpeg *.png *.webp *.bmp *.gif)"
+        )
+        if not path:
+            return
+        try:
+            image = normalise_cover(Path(path))
+        except CoverError as exc:
+            QMessageBox.warning(self, "Ảnh bìa EPUB", str(exc))
+            return
+        self._frame_cover(EpubCoverDialog(image, parent=self), image)
+
+    def _adjust_cover(self) -> None:
+        if self.project is None:
+            return
+        self.project.reload_meta()
+        if not self.project.has_epub_cover:  # removed from another window
+            self._refresh_cover()
+            return
+        framing = self.project.meta.epub_cover
+        try:
+            image = normalise_cover(self.project.epub_cover_path)
+        except CoverError as exc:
+            QMessageBox.warning(self, "Ảnh bìa EPUB", f"{exc}\n\nHãy chọn lại ảnh.")
+            return
+        self._frame_cover(
+            EpubCoverDialog(image, framing.get("focus"), framing.get("zoom"), parent=self)
+        )
+
+    def _frame_cover(self, dialog: EpubCoverDialog, image=None) -> None:
+        """Run the framing dialog and save; `image` is a newly picked picture."""
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        try:
+            self.project.save_epub_cover(dialog.focus, dialog.zoom, image)
+        except OSError as exc:
+            QMessageBox.warning(self, "Ảnh bìa EPUB", f"Không lưu được ảnh bìa: {exc}")
+        self._refresh_cover()
+
+    def _remove_cover(self) -> None:
+        if self.project is None:
+            return
+        answer = QMessageBox.question(self, "Gỡ bìa", "Gỡ ảnh bìa EPUB của truyện này?")
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self.project.clear_epub_cover()
+        self._refresh_cover()
 
     # -------------------------------------------------------------- OneDrive
 
@@ -323,6 +443,7 @@ class ExportTab(QWidget):
         self.push_cancel_button.setEnabled(running)
         self.export_button.setEnabled(not running)
         self.cleanup_button.setEnabled(not running)
+        self._lock_cover(running)
 
     def _on_push_progress(self, done: int, total: int, message: str) -> None:
         if total and total != self.push_progress.maximum():
@@ -433,6 +554,7 @@ class ExportTab(QWidget):
             )
         else:
             self.summary_label.setText("—")
+        self._refresh_cover()
 
     # ---------------------------------------------------------------- export
 
@@ -477,6 +599,8 @@ class ExportTab(QWidget):
             return
 
         self.export_button.setEnabled(False)
+        self._lock_cover(True)
+        self._export_warning = ""
         self.status_label.setText("Đang xuất…")
         self._worker = ExportWorker(
             self.project.path,
@@ -487,16 +611,23 @@ class ExportTab(QWidget):
         )
         self._worker.finished_ok.connect(self._on_finished)
         self._worker.failed.connect(self._on_failed)
+        self._worker.warned.connect(self._on_export_warning)
         self._worker.start()
+
+    def _on_export_warning(self, message: str) -> None:
+        self._export_warning = message  # shown with the result, which comes after it
 
     def _on_finished(self, path: str) -> None:
         self.export_button.setEnabled(True)
+        self._lock_cover(False)
         self.open_button.setEnabled(True)
         self._last_export = path
-        self.status_label.setText(f"Đã xuất: {path}")
+        warning = f"\n⚠️ {self._export_warning}" if self._export_warning else ""
+        self.status_label.setText(f"Đã xuất: {path}{warning}")
 
     def _on_failed(self, message: str) -> None:
         self.export_button.setEnabled(True)
+        self._lock_cover(False)
         self.status_label.setText("")
         QMessageBox.warning(self, "Xuất thất bại", message)
 

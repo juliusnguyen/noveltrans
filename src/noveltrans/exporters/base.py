@@ -31,10 +31,30 @@ def source_note(meta: NovelMeta) -> str:
 
 
 def meta_text(meta: NovelMeta, use_translation: bool) -> tuple[str, str]:
-    """(title, description) for the front matter, translated when available."""
+    """(title, description) for the front matter.
+
+    What the user typed wins in both editions: a novel written or scraped in Vietnamese is
+    exported as "Bản gốc", and a rename has to reach that book too.
+    """
+    title, description = meta.title, meta.description
     if use_translation and meta.translated_title:
-        return meta.translated_title, meta.translated_description or meta.description
-    return meta.title, meta.description
+        title = meta.translated_title
+        description = meta.translated_description or meta.description
+    if meta.display_description is not None:
+        description = meta.display_description
+    return (meta.display_title or "").strip() or title, description
+
+
+def original_title(meta: NovelMeta, title: str) -> str:
+    """The source title for the "Tên gốc" line of a book called `title`, or "".
+
+    Only when it says something: not when the book already carries that title, and not when
+    the source is in the reader's language — there a rename is usually meant to drop a tag
+    like "[ĐM/EDIT] ", and this line would print it right back.
+    """
+    if title == meta.title or meta.source_lang == (meta.translated_lang or "vi"):
+        return ""
+    return meta.title
 
 
 _NUMBER_PREFIX = "Chương {n}: "  # prepended to the title when number_chapters is on
@@ -84,8 +104,11 @@ class Exporter(ABC):
         out_path: Path,
         use_translation: bool = True,
         number_chapters: bool = False,
+        cover: bytes | None = None,
     ) -> Path:
         """Write the book to out_path and return it.
+
+        `cover` is a ready-made JPEG; formats without a cover ignore it.
 
         Chapters without the requested text are skipped; implementations list
         the skipped chapters in the front matter. When `number_chapters` is set, each
