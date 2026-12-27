@@ -484,6 +484,30 @@ class TestVideoPartsList:
         assert self._make_button(tab, 0).text() == "Tạo"
         tab.shutdown()
 
+    def test_rebuild_under_descending_sort_keeps_every_row_intact(
+        self, qapp, tmp_path, library_dir, sample_meta, sample_refs
+    ):
+        """Regression: with sorting on, filling the table re-sorted on every cell, so rows
+        lost cells and "Thao tác" buttons landed on the wrong part. Filling descending
+        (rows arrive in ascending order) is the case that used to scramble."""
+        from PySide6.QtCore import Qt
+
+        path = self._project_with_audio(library_dir, sample_meta, sample_refs)
+        tab = self._tab_on_project(tmp_path, path)
+        tab.video_list.sortByColumn(0, Qt.SortOrder.DescendingOrder)
+        tab._refresh_video_list()
+        assert tab.video_list.isSortingEnabled()
+        n = tab.video_list.rowCount()
+        assert n == 3
+        labels = []
+        for row in range(n):
+            assert tab.video_list.item(row, 0) is not None
+            assert tab.video_list.item(row, 1) is not None
+            assert tab.video_list.cellWidget(row, 7) is not None
+            labels.append(tab.video_list.item(row, 0).text())
+        assert labels == ["Phần 3", "Phần 2", "Phần 1"]
+        tab.shutdown()
+
     def test_title_column_shows_part_title(
         self, qapp, tmp_path, library_dir, sample_meta, sample_refs
     ):

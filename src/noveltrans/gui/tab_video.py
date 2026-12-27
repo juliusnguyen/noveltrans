@@ -1920,6 +1920,17 @@ class VideoTab(QWidget):
     def _rebuild_video_rows(self) -> None:
         from noveltrans.video_part_numbers import effective_part_number
 
+        # Sorting must be OFF while the rows are filled. With it on, QTableWidget re-sorts
+        # on every setItem, so the out-of-order inserts move rows under the loop's feet:
+        # cells go missing and "Thao tác" widgets land on the wrong part. Measured in
+        # Qt 6.11 — the table is sorted once, after the fill, by setSortingEnabled(True).
+        self.video_list.setSortingEnabled(False)
+        try:
+            self._fill_video_rows(effective_part_number)
+        finally:
+            self.video_list.setSortingEnabled(True)
+
+    def _fill_video_rows(self, effective_part_number) -> None:
         self.video_list.setRowCount(0)
         if self.project is None:
             return
