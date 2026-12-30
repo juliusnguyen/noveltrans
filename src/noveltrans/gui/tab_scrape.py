@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from pathlib import Path
 
 from PySide6.QtCore import QItemSelectionModel, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication
@@ -33,8 +34,10 @@ from noveltrans.chapter_insert import apply_insert, plan_insert
 from noveltrans.config import AppConfig
 from noveltrans.discord_unlock import valid_channel_url
 from noveltrans.epub_import import EpubBook
+from noveltrans.epub_update import KIND_CHANGED, KIND_NEW, KIND_UNSURE, import_entries, plan_update
 from noveltrans.gui.description_dialog import DescriptionDialog
 from noveltrans.gui.epub_import_dialog import EpubImportDialog
+from noveltrans.gui.epub_update_dialog import EpubUpdateDialog
 from noveltrans.gui.jobs import job_registry
 from noveltrans.gui.keep_awake import track_worker
 from noveltrans.gui.local_novel_dialog import AddChaptersDialog, LocalNovelDialog
@@ -61,6 +64,7 @@ from noveltrans.gui.workers import (
 )
 from noveltrans.models import LOCAL_URL_PREFIX, epub_url
 from noveltrans.storage import Library, NovelProject
+from noveltrans.storage.library import EpubMatch
 
 _MAX_AUTO_UNLOCKS = 3  # consecutive auto-unlocks with no progress before giving up
 # Grace period after the /mochuong command is sent before resuming the download.
@@ -95,6 +99,8 @@ class ScrapeTab(QWidget):
         self._download_worker: DownloadWorker | None = None
         self._unlock_worker: UnlockWorker | None = None
         self._epub_worker: EpubReadWorker | None = None
+        # Project path the EPUB being read should update; "" = it is a new import.
+        self._epub_target = ""
         self._auto_unlocking = False  # suppress the "download finished" chrome mid-unlock
         self._unlock_attempts = 0  # consecutive auto-unlocks with no chapter progress
         # last daily-limit hit, kept so the manual fallback can still offer the code
@@ -140,7 +146,10 @@ class ScrapeTab(QWidget):
         self.local_button.setToolTip("Tạo truyện do bạn tự viết (không cần link nguồn).")
         self.local_button.clicked.connect(self._create_local_novel)
         self.epub_button = QPushButton("📖 Thêm từ EPUB")
-        self.epub_button.setToolTip("Thêm một file EPUB trên máy làm truyện mới.")
+        self.epub_button.setToolTip(
+            "Thêm một file EPUB trên máy làm truyện mới, hoặc cập nhật truyện đã thêm từ "
+            "bản cũ của file đó."
+        )
         self.epub_button.clicked.connect(self._import_epub)
         url_row = QHBoxLayout()
         url_row.addWidget(self.url_edit, stretch=1)
@@ -248,6 +257,12 @@ class ScrapeTab(QWidget):
         self.add_chapter_button.setToolTip("Thêm chương cho truyện tự viết (mỗi dòng một tên).")
         self.add_chapter_button.setVisible(False)
         self.add_chapter_button.clicked.connect(self._add_chapters)
+        self.epub_update_button = QPushButton("🔄 Cập nhật từ EPUB")
+        self.epub_update_button.setToolTip(
+            "Đọc lại file EPUB của truyện này và thêm các chương mới vào cuối truyện."
+        )
+        self.epub_update_button.setVisible(False)
+        self.epub_update_button.clicked.connect(lambda: self._update_from_epub())
         self.download_button = QPushButton("Tải các chương")
         self.download_button.setProperty("primary", True)
         self.download_button.setEnabled(False)
@@ -271,6 +286,7 @@ class ScrapeTab(QWidget):
         self.status_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         download_row = QHBoxLayout()
         download_row.addWidget(self.add_chapter_button)
+        download_row.addWidget(self.epub_update_button)
         download_row.addWidget(self.download_button)
         download_row.addWidget(self.repair_button)
         download_row.addWidget(self.cancel_button)
@@ -461,11 +477,13 @@ class ScrapeTab(QWidget):
         self.range_from.setEnabled(not local)
         self.range_to.setEnabled(not local)
         self.add_chapter_button.setVisible(local)
+        self.epub_update_button.setVisible(meta.is_epub_import)
         self.repair_button.setVisible(self._is_timotxt())
         if meta.is_epub_import:
             self.status_label.setText(
                 f"Truyện từ EPUB: {counts['total']} chương, "
-                f"{counts['downloaded']} đã có nội dung. Sang tab Dịch để dịch."
+                f"{counts['downloaded']} đã có nội dung. Sang tab Dịch để dịch. "
+                "File EPUB có chương mới thì bấm “Cập nhật từ EPUB”."
             )
         elif local:
             self.status_label.setText(
@@ -504,10 +522,14 @@ class ScrapeTab(QWidget):
         path, _filter = QFileDialog.getOpenFileName(
             self, "Chọn file EPUB", "", "EPUB (*.epub)"
         )
-        if not path:
-            return
+        if path:
+            self._read_epub(path)
+
+    def _read_epub(self, path: str, target: str = "") -> None:
+        """Parse `path` in the background, as an update of project `target` if given."""
+        self._epub_target = target
         previous_status = self.status_label.text()
-        buttons = (self.scan_button, self.local_button, self.epub_button)
+        buttons = (self.scan_button, self.local_button, self.epub_button, self.epub_update_button)
         for button in buttons:
             button.setEnabled(False)
         self.status_label.setText("Đang đọc file EPUB…")
@@ -533,25 +555,53 @@ class ScrapeTab(QWidget):
         QMessageBox.warning(self, "Không đọc được EPUB", message)
 
     def _on_epub_parsed(self, book: EpubBook) -> None:
-        if self._epub_worker is not None and self._epub_worker.cancelled:
-            return  # the window is closing
+        worker, target = self._epub_worker, self._epub_target
+        path = ""
+        if worker is not None:
+            if worker.cancelled:
+                return  # the window is closing
+            # `parsed` arrives while the thread is still unwinding, which would make this
+            # tab look busy with the very read that has just finished.
+            worker.wait()
+            path = worker.path
+        if target:
+            if self.project is not None and str(self.project.path) == target:
+                self._offer_epub_update(book, path)
+            else:
+                self.status_label.setText("Đã chuyển sang truyện khác nên không cập nhật EPUB.")
+            return
+
         library = Library(self.config.library_dir)
         url = epub_url(book.file_hash)
-        existing = library.find_by_url(url)
-        if existing is not None:
-            choice = self._ask_existing_epub(library.project_meta(existing).display_name())
+        match = self._best_epub_match(library.find_epub_matches(book))
+        if match is not None and match.exact:
+            choice = self._ask_existing_epub(match.name)
             if choice == "open":
-                self.refresh_recent(select_path=str(existing))
+                self.refresh_recent(select_path=str(match.path))
             if choice != "copy":
                 return
             url = epub_url(book.file_hash, copy=True)
+        elif match is not None:
+            choice = self._ask_epub_version(match.name)
+            if choice == "update":
+                self.refresh_recent(select_path=str(match.path))
+                # Not opened: another workspace holds it, and has already said so.
+                if self.project is not None and self.project.path == match.path:
+                    self._offer_epub_update(book, path)
+            if choice != "new":
+                return
 
         dialog = EpubImportDialog(book, self)
         if dialog.exec() != EpubImportDialog.DialogCode.Accepted:
             return
         chapters = dialog.chapters()
+        entries = import_entries(book, dialog.chosen())
         try:
-            project = library.create_imported_project(dialog.meta(url), chapters)
+            project = library.create_imported_project(
+                dialog.meta(url),
+                chapters,
+                lambda p: p.save_epub_record(book.file_hash, path, book.title, entries),
+            )
         except Exception as exc:  # disk full, folder taken, … — already cleaned up
             QMessageBox.warning(self, "Không thêm được truyện", str(exc))
             return
@@ -564,6 +614,148 @@ class ScrapeTab(QWidget):
             self.status_label.setText(
                 f"Đã thêm {len(chapters)} chương từ EPUB. Sang tab Dịch để dịch."
             )
+
+    def _best_epub_match(self, matches: list[EpubMatch]) -> EpubMatch | None:
+        """The best match; between equally exact ones, the novel that is open wins."""
+        if not matches:
+            return None
+        if self.project is not None:
+            for match in matches:
+                if match.exact == matches[0].exact and match.path == self.project.path:
+                    return match
+        return matches[0]
+
+    # --------------------------------------------------------- EPUB update
+
+    def _epub_update_blocked(self) -> bool:
+        if not self._insert_busy():
+            return False
+        QMessageBox.information(
+            self,
+            "Đang bận",
+            "Đang có tác vụ chạy trên truyện này (tải/dịch/audio/video). "
+            "Hãy dừng hoặc chờ xong rồi cập nhật từ EPUB.",
+        )
+        return True
+
+    def _update_from_epub(self, pick: bool = False) -> None:
+        """Read the open novel's EPUB again; asks for the file when it is not where it was."""
+        if self.project is None or not self.project.meta.is_epub_import:
+            return
+        if self._epub_update_blocked():
+            return
+        target = str(self.project.path)
+        path = self.project.epub_record().path
+        if pick or not path or not Path(path).is_file():
+            folder = next((p for p in Path(path).parents if p.is_dir()), None) if path else None
+            path, _filter = QFileDialog.getOpenFileName(
+                self, "Chọn file EPUB của truyện này", str(folder or ""), "EPUB (*.epub)"
+            )
+        if path:
+            self._read_epub(path, target)
+
+    def _offer_epub_update(self, book: EpubBook, path: str) -> None:
+        """Show what `book` adds to the open novel, and add what the user ticks."""
+        project = self.project
+        if project is None or self._epub_update_blocked():
+            return
+        record = project.epub_record()
+        plan = plan_update(record, book)
+        name = project.meta.display_name()
+        if not plan.same_book and not self._confirm_other_book(name, book.title):
+            return
+        if not plan.count(KIND_NEW, KIND_UNSURE):
+            if plan.same_book:
+                project.remember_epub_file(book.file_hash, path, book.title)
+            choice = self._ask_nothing_new(name, Path(path).name, plan)
+            if choice == "pick":
+                self._update_from_epub(pick=True)
+            if choice != "details":
+                return
+
+        dialog = EpubUpdateDialog(plan, name, Path(path).name, self)
+        if dialog.exec() != EpubUpdateDialog.DialogCode.Accepted:
+            return
+        # The dialog may have been open for a while.
+        if self.project is not project or self._epub_update_blocked():
+            return
+        chosen = dialog.chosen()
+        chapters = [(plan.items[i].chapter.title, plan.items[i].chapter.text) for i in chosen]
+        before = (str(project.path), {c.index for c in project.chapters()})
+        try:
+            added = project.apply_epub_update(
+                record,
+                chapters,
+                plan.entries(chosen),
+                file_hash=book.file_hash,
+                path=path,
+                book_title=book.title,
+            )
+        except Exception as exc:  # noqa: BLE001 — rolled back, nothing was added
+            QMessageBox.warning(
+                self, "Cập nhật thất bại", f"Không thêm được chương: {exc}\nKhông có gì thay đổi."
+            )
+            return
+        self._pre_scan = before
+        self._apply_project_ui()
+        self._reveal_new_chapters(str(project.path))
+        self.status_label.setText(
+            f"+{len(added)} chương mới từ EPUB — đã chọn sẵn trong bảng. Sang tab Dịch để dịch."
+        )
+        self.project_changed.emit(str(project.path))
+
+    def _confirm_other_book(self, name: str, book_title: str) -> bool:
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("Có vẻ là sách khác")
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setText(
+            f"File “{book_title}” hầu như không có chương nào giống truyện “{name}”.\n"
+            "Vẫn xem danh sách chương để thêm vào truyện này?"
+        )
+        view_button = box.addButton("Vẫn xem", QMessageBox.ButtonRole.AcceptRole)
+        cancel_button = box.addButton("Huỷ", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(cancel_button)
+        box.setEscapeButton(cancel_button)
+        box.exec()
+        return box.clickedButton() is view_button
+
+    def _ask_nothing_new(self, name: str, file_name: str, plan) -> str:
+        """No new chapter: "pick" another file, see the "details", or ""."""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setWindowTitle("Không có chương mới")
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        text = f"File {file_name} không có chương mới nào cho truyện “{name}”."
+        changed = plan.count(KIND_CHANGED)
+        if changed:
+            text += f"\n{changed} chương có nội dung khác bản trong app (không ghi đè)."
+        box.setText(text)
+        ok_button = box.addButton("Đóng", QMessageBox.ButtonRole.AcceptRole)
+        pick_button = box.addButton("Chọn file khác…", QMessageBox.ButtonRole.ActionRole)
+        choices = {pick_button: "pick"}
+        if changed or any(item.addable for item in plan.items):
+            details = box.addButton("Xem chi tiết", QMessageBox.ButtonRole.ActionRole)
+            choices[details] = "details"
+        box.setDefaultButton(ok_button)
+        box.setEscapeButton(ok_button)
+        box.exec()
+        return choices.get(box.clickedButton(), "")
+
+    def _ask_epub_version(self, name: str) -> str:
+        """A newer version of a known file: "update" that novel, import "new", or ""."""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle("Truyện này đã có trong thư viện")
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setText(f"File này có vẻ là bản khác của truyện đã có: {name}")
+        update_button = box.addButton("Cập nhật truyện này", QMessageBox.ButtonRole.AcceptRole)
+        new_button = box.addButton("Thêm thành truyện mới", QMessageBox.ButtonRole.ActionRole)
+        cancel_button = box.addButton("Huỷ", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(update_button)
+        box.setEscapeButton(cancel_button)
+        box.exec()
+        return {update_button: "update", new_button: "new"}.get(box.clickedButton(), "")
 
     def _ask_existing_epub(self, name: str) -> str:
         """This exact file was imported before: "open" it, import a "copy", or ""."""

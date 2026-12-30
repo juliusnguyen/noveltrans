@@ -20,11 +20,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from noveltrans.chapter_titles import is_implausible_title, repaired_title
+from noveltrans.epub_update import EpubEntry, EpubRecord, text_hash, title_key
+from noveltrans.errors import StaleEpubUpdateError
 from noveltrans.slug import slugify  # re-exported: many modules import it from here
 from noveltrans.models import (
     AUDIO_SOURCE_DOWNLOADED,
     AUDIO_SOURCE_ORIGINAL,
     AUDIO_SOURCE_TRANSLATED,
+    EPUB_URL_PREFIX,
     QC_STATUS_FAIL,
     QC_STATUS_OK,
     STATUS_DOWNLOADED,
@@ -129,6 +132,22 @@ CREATE TABLE IF NOT EXISTS chapter_summaries (
   engine         TEXT NOT NULL DEFAULT '',
   updated_at     TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (text_hash, prompt_version)
+);
+
+-- What an imported EPUB held (feature 146), so a newer version of the file can be told
+-- apart from chapters the user renamed, edited, deleted or never wanted. Empty for every
+-- other novel, and for one imported before this existed.
+CREATE TABLE IF NOT EXISTS epub_entries (
+  ord        INTEGER PRIMARY KEY,
+  title_key  TEXT NOT NULL,
+  text_hash  TEXT NOT NULL,
+  state      TEXT NOT NULL              -- imported | skipped | gone (epub_update.STATE_*)
+);
+-- Every version of the file read so far; the highest rowid is the latest.
+CREATE TABLE IF NOT EXISTS epub_files (
+  file_hash  TEXT PRIMARY KEY,
+  path       TEXT NOT NULL DEFAULT '',
+  book_title TEXT NOT NULL DEFAULT ''
 );
 """
 
@@ -481,6 +500,11 @@ class NovelProject:
         commit once per chapter. A blank title becomes "Chương N" rather than being
         dropped as `add_chapters` does, because here it would take its text with it.
         """
+        with self._db:
+            return self._append_chapters(chapters)
+
+    def _append_chapters(self, chapters: list[tuple[str, str]]) -> list[int]:
+        """The rows of `add_chapters_with_content`, inside the caller's transaction."""
         highest = self._db.execute("SELECT MAX(idx) FROM chapters").fetchone()[0]
         next_idx = 0 if highest is None else highest + 1
         now = _now()
@@ -491,13 +515,104 @@ class NovelProject:
             )
             for idx, (title, text) in enumerate(chapters, start=next_idx)
         ]
-        with self._db:
-            self._db.executemany(
-                "INSERT INTO chapters (idx, title, url, content, status, updated_at)"
-                " VALUES (?, ?, '', ?, ?, ?)",
-                rows,
-            )
+        self._db.executemany(
+            "INSERT INTO chapters (idx, title, url, content, status, updated_at)"
+            " VALUES (?, ?, '', ?, ?, ?)",
+            rows,
+        )
         return [row[0] for row in rows]
+
+    # ------------------------------------------------------- EPUB updates
+
+    def epub_record(self) -> EpubRecord:
+        """What this novel knows about the EPUB it came from; see `epub_update`."""
+        rows = []
+        rebuilt = []
+        for idx, title, source, content in self._db.execute(
+            "SELECT idx, title, title_source, content FROM chapters ORDER BY idx"
+        ):
+            key, digest = title_key(title), text_hash(content)
+            rows.append((idx, key, digest))
+            rebuilt.append(EpubEntry(key, digest, alt_title_key=title_key(source)))
+        entries = self._epub_entries()
+        files = self._db.execute(
+            "SELECT file_hash, path, book_title FROM epub_files ORDER BY rowid DESC"
+        ).fetchall()
+        hashes = {row["file_hash"][:32] for row in files}
+        if self.meta.is_epub_import:
+            hashes.add(self.meta.url.removeprefix(EPUB_URL_PREFIX)[:32])
+        titles = {title_key(row["book_title"]) for row in files} | {title_key(self.meta.title)}
+        return EpubRecord(
+            entries=tuple(entries or rebuilt),
+            legacy=not entries,
+            file_hashes=frozenset(hashes),
+            path=files[0]["path"] if files else "",
+            book_titles=frozenset(titles - {""}),
+            rows=tuple(rows),
+        )
+
+    def _epub_entries(self) -> list[EpubEntry]:
+        return [
+            EpubEntry(*row)
+            for row in self._db.execute(
+                "SELECT title_key, text_hash, state FROM epub_entries ORDER BY ord"
+            )
+        ]
+
+    def save_epub_record(
+        self, file_hash: str, path: str, book_title: str, entries: list[EpubEntry]
+    ) -> None:
+        """Record a first import."""
+        with self._db:
+            self._write_epub_record(file_hash, path, book_title, entries)
+
+    def remember_epub_file(self, file_hash: str, path: str, book_title: str) -> None:
+        """Note where the latest version of the EPUB is, when it held nothing to add."""
+        with self._db:
+            self._write_epub_record(file_hash, path, book_title, None)
+
+    def _write_epub_record(
+        self, file_hash: str, path: str, book_title: str, entries: list[EpubEntry] | None
+    ) -> None:
+        # REPLACE gives the row a fresh rowid, which is what makes it the latest.
+        self._db.execute(
+            "INSERT OR REPLACE INTO epub_files (file_hash, path, book_title) VALUES (?, ?, ?)",
+            (file_hash, path, book_title),
+        )
+        if entries is None:
+            return
+        self._db.execute("DELETE FROM epub_entries")
+        self._db.executemany(
+            "INSERT INTO epub_entries (ord, title_key, text_hash, state) VALUES (?, ?, ?, ?)",
+            [(i, e.title_key, e.text_hash, e.state) for i, e in enumerate(entries)],
+        )
+
+    def apply_epub_update(
+        self,
+        record: EpubRecord,
+        chapters: list[tuple[str, str]],
+        entries: list[EpubEntry],
+        *,
+        file_hash: str,
+        path: str,
+        book_title: str,
+    ) -> list[int]:
+        """Append the new chapters and store the new record, or change nothing at all.
+
+        `record` is what the choice was based on. The confirm dialog can stay open while
+        another tab changes the novel, so a mismatch raises rather than adding twice.
+        """
+        self._db.execute("BEGIN IMMEDIATE")
+        with self._db:
+            rows = [row[0] for row in self._db.execute("SELECT idx FROM chapters ORDER BY idx")]
+            known = [] if record.legacy else list(record.entries)
+            if rows != [row[0] for row in record.rows] or self._epub_entries() != known:
+                raise StaleEpubUpdateError(
+                    "Truyện vừa được thay đổi ở nơi khác. Hãy bấm cập nhật lại."
+                )
+            indices = self._append_chapters(chapters)
+            self._write_epub_record(file_hash, path, book_title, entries)
+        return indices
 
     def insertion_span(self, at: int) -> tuple[int, int]:
         """`(at, q)`: `insert_chapter(at)` shifts idx `[at, q)` up by one.
