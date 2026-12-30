@@ -9,7 +9,9 @@ from PySide6.QtWidgets import QDialog, QDialogButtonBox, QFileDialog, QMenu, QMe
 from noveltrans.config import AppConfig
 from noveltrans.epub_import import EpubBook, EpubChapter
 from noveltrans.gui.epub_import_dialog import EpubImportDialog
+from noveltrans.gui.epub_update_dialog import EpubUpdateDialog
 from noveltrans.gui.tab_scrape import ScrapeTab
+from noveltrans.gui.widgets import source_index
 from noveltrans.gui.workers import EpubReadWorker
 from noveltrans.models import ChapterRef, NovelMeta
 from noveltrans.storage import Library, NovelProject
@@ -926,3 +928,156 @@ class TestEditDescription:
         self._run(monkeypatch, lambda d: d.edit.setPlainText("X"), accept=False)
         tab._edit_description()
         assert tab.project.reload_meta().display_description is None
+
+
+class TestEpubUpdate:
+    """Feature 146: "🔄 Cập nhật từ EPUB"."""
+
+    @staticmethod
+    def _longer(extra=2, digest="cd") -> EpubBook:
+        book = _book()
+        book.file_hash = digest * 32
+        book.chapters += [EpubChapter(f"第{i}章", f"新{i}") for i in range(3, 3 + extra)]
+        return book
+
+    @pytest.fixture
+    def tab(self, qapp, library_dir, monkeypatch):
+        tab = _epub_tab(library_dir)
+        _answer(monkeypatch, QDialog.DialogCode.Accepted)
+        tab._on_epub_parsed(_book())
+        self.dialogs = []
+
+        def fake_exec(dialog):
+            self.dialogs.append(dialog)
+            return self.answer
+
+        self.answer = QDialog.DialogCode.Accepted
+        monkeypatch.setattr(EpubUpdateDialog, "exec", fake_exec)
+        self.boxes = []
+        for kind in ("information", "warning"):
+            monkeypatch.setattr(QMessageBox, kind, lambda *a, **k: self.boxes.append(a[2]))
+        yield tab
+        tab._epub_worker = None
+        tab.project.close()
+
+    def _reload(self, tab, book):
+        tab._epub_target = str(tab.project.path)
+        tab._on_epub_parsed(book)
+
+    def test_the_button_is_only_for_epub_novels(self, tab, qapp, library_dir):
+        assert not tab.epub_update_button.isHidden()
+        local = _tab_with_local_project(qapp, library_dir)
+        assert local.epub_update_button.isHidden()
+        local.project.close()
+
+    def test_new_chapters_are_added_and_selected(self, tab):
+        changed = []
+        tab.project_changed.connect(changed.append)
+        self._reload(tab, self._longer())
+        assert [c.title for c in tab.project.chapters()] == ["第1章", "第2章", "第3章", "第4章"]
+        rows = tab.table.selectionModel().selectedRows()
+        assert sorted(tab.model.chapter_at(source_index(tab.table, i).row()).index for i in rows) == [2, 3]
+        assert "+2 chương mới" in tab.status_label.text()
+        assert tab.count_label.text() == "4"
+        assert changed == [str(tab.project.path)]
+
+    def test_the_dialog_lists_all_but_known_chapters(self, tab):
+        self._reload(tab, self._longer())
+        dialog = self.dialogs[0]
+        assert dialog.chapter_list.count() == 3  # the cover and two new ones
+        assert "2 chương mới" in dialog.summary_label.text()
+        ok = dialog.buttons.button(QDialogButtonBox.StandardButton.Ok)
+        assert ok.isEnabled()
+        for row in range(3):
+            dialog.chapter_list.item(row).setCheckState(Qt.CheckState.Unchecked)
+        assert not ok.isEnabled()
+
+    def test_cancelling_writes_nothing(self, tab):
+        self.answer = QDialog.DialogCode.Rejected
+        before = tab.project.epub_record()
+        self._reload(tab, self._longer())
+        assert len(self.dialogs) == 1 and tab.project.epub_record() == before
+
+    def test_nothing_new_says_so_and_remembers_the_file(self, tab, monkeypatch):
+        asked = []
+        monkeypatch.setattr(tab, "_ask_nothing_new", lambda *a: asked.append(a) or "")
+        book = _book()
+        book.file_hash = "ef" * 32
+        self._reload(tab, book)
+        assert len(asked) == 1 and self.dialogs == []
+        assert tab.project.epub_record().knows_file("ef" * 32)
+
+    def test_another_book_needs_confirming(self, tab, monkeypatch):
+        other = self._longer()
+        other.title = "别的"
+        for chapter in other.chapters:
+            chapter.text += "异"
+        monkeypatch.setattr(tab, "_confirm_other_book", lambda *a: False)
+        self._reload(tab, other)
+        assert self.dialogs == [] and len(tab.project.chapters()) == 2
+
+    def test_busy_before_and_after_the_dialog(self, tab):
+        tab.workspace_busy = lambda: True
+        tab._update_from_epub()
+        assert len(self.boxes) == 1 and tab._epub_worker is None
+        tab.workspace_busy = lambda: bool(self.dialogs)  # a job started meanwhile
+        self._reload(tab, self._longer())
+        assert len(self.boxes) == 2 and len(tab.project.chapters()) == 2
+
+    def test_switching_novel_during_the_read_drops_the_update(self, tab):
+        tab._epub_target = "/somewhere/else"
+        tab._on_epub_parsed(self._longer())
+        assert self.dialogs == [] and len(tab.project.chapters()) == 2
+
+    def test_the_file_is_reread_or_asked_for(self, tab, tmp_path, monkeypatch):
+        picked, read = [], []
+        monkeypatch.setattr(
+            QFileDialog, "getOpenFileName", lambda *a, **k: picked.append(a[2]) or ("/new.epub", "")
+        )
+        monkeypatch.setattr(tab, "_read_epub", lambda path, target: read.append(path))
+        tab._update_from_epub()  # imported without a path
+        path = tmp_path / "gone" / "a.epub"
+        path.parent.mkdir()
+        path.write_bytes(b"x")
+        tab.project.remember_epub_file("ab" * 32, str(path), "书")
+        tab._update_from_epub()
+        path.unlink()
+        path.parent.rmdir()
+        tab._update_from_epub()
+        assert read == ["/new.epub", str(path), "/new.epub"]
+        assert picked == ["", str(tmp_path)]
+
+    def test_a_real_read_does_not_block_itself(self, tab, qapp, tmp_path, monkeypatch):
+        book = self._longer()
+        monkeypatch.setattr("noveltrans.gui.workers.read_epub", lambda path, cancelled: book)
+        path = tmp_path / "a.epub"
+        path.write_bytes(b"x")
+        tab.project.remember_epub_file("ab" * 32, str(path), "书")
+        tab.epub_update_button.click()
+        assert not tab.epub_update_button.isEnabled()
+        assert tab._epub_worker.wait(10_000)
+        qapp.processEvents()
+        assert self.boxes == [] and len(tab.project.chapters()) == 4
+        assert tab.epub_update_button.isEnabled()
+        assert tab.project.epub_record().path == str(path)
+
+    @pytest.mark.parametrize(
+        ("choice", "novels", "chapters"), [("update", 1, 4), ("new", 2, 4), ("", 1, 2)]
+    )
+    def test_adding_a_newer_file_offers_to_update(
+        self, tab, library_dir, monkeypatch, choice, novels, chapters
+    ):
+        monkeypatch.setattr(tab, "_ask_epub_version", lambda name: choice)
+        tab._on_epub_parsed(self._longer())
+        assert len(Library(library_dir).list_projects()) == novels
+        assert len(tab.project.chapters()) == chapters
+
+    def test_a_novel_held_by_another_workspace_is_left_alone(
+        self, tab, library_dir, monkeypatch
+    ):
+        other = _epub_tab(library_dir)
+        other.can_open_project = lambda path: False
+        monkeypatch.setattr(other, "_ask_epub_version", lambda name: "update")
+        other._on_epub_parsed(self._longer())
+        assert other.project is None and self.dialogs == []
+        assert len(tab.project.chapters()) == 2

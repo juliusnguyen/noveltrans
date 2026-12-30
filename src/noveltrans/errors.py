@@ -66,6 +66,10 @@ class EpubImportError(NovelTransError):
     """An EPUB file could not be read as a novel (damaged, protected or empty)."""
 
 
+class StaleEpubUpdateError(NovelTransError):
+    """The novel changed between reading an updated EPUB and adding its chapters."""
+
+
 class CoverError(NovelTransError):
     """An EPUB cover image is missing or cannot be read."""
 

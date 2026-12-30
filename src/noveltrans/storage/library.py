@@ -4,12 +4,30 @@ from __future__ import annotations
 
 import json
 import shutil
+import sqlite3
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
+from noveltrans.epub_update import similarity
 from noveltrans.models import LOCAL_SITE, ChapterRef, NovelMeta, new_local_url
 from noveltrans.storage.project import META_FILE, NovelProject
 
+if TYPE_CHECKING:
+    from noveltrans.epub_import import EpubBook
+
 DEFAULT_LIBRARY_DIR = Path.home() / "NovelTrans"
+
+
+@dataclass(frozen=True)
+class EpubMatch:
+    """A novel in the library that an EPUB file belongs to."""
+
+    path: Path
+    name: str
+    exact: bool  # this very file was read before, rather than a newer version of it
+    score: float
 
 
 class Library:
@@ -32,9 +50,14 @@ class Library:
         return NovelProject.create(self.root, meta, [])
 
     def create_imported_project(
-        self, meta: NovelMeta, chapters: list[tuple[str, str]]
+        self,
+        meta: NovelMeta,
+        chapters: list[tuple[str, str]],
+        record: Callable[[NovelProject], None] | None = None,
     ) -> NovelProject:
         """Create a local novel already filled with `(title, text)` chapters, or nothing.
+
+        `record` writes anything else the import must not exist without.
 
         Refuses an existing folder: `NovelProject.create` would overwrite its meta.json,
         and it is also what makes deleting the folder after a failure safe.
@@ -49,6 +72,8 @@ class Library:
         try:
             project = NovelProject.create(self.root, meta, [])
             project.add_chapters_with_content(chapters)
+            if record is not None:
+                record(project)
         except BaseException:
             if project is not None:
                 project.close()  # Windows will not delete an open database
@@ -78,6 +103,30 @@ class Library:
             if self.project_meta(path).url == url:
                 return path
         return None
+
+    def find_epub_matches(self, book: EpubBook) -> list[EpubMatch]:
+        """Novels imported from this file or an earlier version of it, best match first.
+
+        One damaged project must not stop an import, so it is passed over.
+        """
+        matches = []
+        for path in self.list_projects():
+            try:
+                if not self.project_meta(path).is_epub_import:
+                    continue
+                project = NovelProject.open(path)
+                try:
+                    record = project.epub_record()
+                    name = project.meta.display_name()
+                finally:
+                    project.close()
+            except (OSError, ValueError, TypeError, sqlite3.Error):
+                continue
+            exact = record.knows_file(book.file_hash)
+            score = similarity(record, book)
+            if exact or score:
+                matches.append(EpubMatch(path, name, exact, score))
+        return sorted(matches, key=lambda m: (not m.exact, -m.score))
 
     def delete_project(self, path: Path) -> None:
         path = Path(path)

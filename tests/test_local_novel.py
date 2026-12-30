@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import pytest
 
+from noveltrans.epub_import import EpubBook, EpubChapter
+from noveltrans.epub_update import import_entries, plan_update
+from noveltrans.errors import StaleEpubUpdateError
 from noveltrans.models import (
     STATUS_DOWNLOADED,
     STATUS_ERROR,
@@ -284,3 +287,123 @@ def test_an_import_never_overwrites_an_existing_novel(library_dir):
 def test_epub_url_is_stable_per_file_and_unique_per_copy():
     assert epub_url("ab" * 32) == epub_url("ab" * 32)
     assert epub_url("ab" * 32, copy=True) != epub_url("ab" * 32, copy=True)
+
+
+# ------------------------------------------------------- EPUB update (146)
+
+
+def _epub_book(n: int, digest: str = "ab", title: str = "Sách") -> EpubBook:
+    chapters = [EpubChapter("Bìa", "", selected=False, note="không có chữ")]
+    chapters += [EpubChapter(f"第{i}章", f"正文{i}") for i in range(1, n + 1)]
+    return EpubBook(title, "", "", "zh", digest * 32, chapters)
+
+
+def _import(library, book, *, record=True, copy=False) -> NovelProject:
+    chosen = [i for i, c in enumerate(book.chapters) if c.selected]
+    meta = _epub_meta()
+    meta.url = epub_url(book.file_hash, copy=copy)
+    return library.create_imported_project(
+        meta,
+        [(book.chapters[i].title, book.chapters[i].text) for i in chosen],
+        (
+            lambda p: p.save_epub_record(
+                book.file_hash, "/x/a.epub", book.title, import_entries(book, chosen)
+            )
+        ) if record else None,
+    )
+
+
+def _apply(project, book, record=None):
+    record = record or project.epub_record()
+    plan = plan_update(record, book)
+    chosen = [i for i, item in enumerate(plan.items) if item.checked]
+    return project.apply_epub_update(
+        record,
+        [(plan.items[i].chapter.title, plan.items[i].chapter.text) for i in chosen],
+        plan.entries(chosen),
+        file_hash=book.file_hash, path="/x/b.epub", book_title=book.title,
+    )
+
+
+@pytest.mark.parametrize("recorded", [True, False])
+def test_an_epub_update_appends_and_touches_nothing_else(library_dir, recorded):
+    project = _import(Library(library_dir), _epub_book(3), record=recorded)
+    assert project.epub_record().legacy is not recorded
+    project.save_translation(0, "Một", "nội dung", "vi", "test")
+    project.edit_title(1, "Tên khác")
+    project.delete_chapter(0 if not recorded else 2)
+    before = {c.index: c for c in project.chapters()}
+    meta_bytes = (project.path / "meta.json").read_bytes()
+
+    added = _apply(project, _epub_book(5, "cd"))
+
+    after = {c.index: c for c in project.chapters()}
+    assert {i: after[i] for i in before} == before
+    assert [after[i].title for i in added] == ["第4章", "第5章"]
+    assert {after[i].status for i in added} == {STATUS_DOWNLOADED}
+    assert (project.path / "meta.json").read_bytes() == meta_bytes
+    record = project.epub_record()
+    assert not record.legacy and record.path == "/x/b.epub"
+    assert record.knows_file("ab" * 32) and record.knows_file("cd" * 32)
+    project.close()
+
+
+def test_a_failed_epub_update_rolls_everything_back(library_dir, monkeypatch):
+    project = _import(Library(library_dir), _epub_book(2))
+    before, record = project.chapters(), project.epub_record()
+
+    def boom(*args):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(project, "_write_epub_record", boom)
+    with pytest.raises(RuntimeError):
+        _apply(project, _epub_book(4, "cd"))
+    assert project.chapters() == before and project.epub_record() == record
+    project.close()
+
+
+def test_an_epub_update_refuses_a_novel_that_changed_meanwhile(library_dir):
+    project = _import(Library(library_dir), _epub_book(2))
+    stale = project.epub_record()
+    other = NovelProject.open(project.path)
+    _apply(other, _epub_book(4, "cd"))
+    other.close()
+    with pytest.raises(StaleEpubUpdateError):
+        _apply(project, _epub_book(4, "cd"), stale)
+    assert len(project.chapters()) == 4
+    _apply(project, _epub_book(5, "ef"))  # the refusal left no transaction open
+    assert len(project.chapters()) == 5
+    project.close()
+
+
+def test_an_older_database_gains_the_epub_tables(library_dir):
+    project = _import(Library(library_dir), _epub_book(2), record=False)
+    project._db.executescript("DROP TABLE epub_entries; DROP TABLE epub_files;")
+    project.close()
+    reopened = NovelProject.open(project.path)
+    assert reopened.epub_record().legacy
+    reopened.close()
+
+
+def test_find_epub_matches(library_dir):
+    library = Library(library_dir)
+    first = _import(library, _epub_book(3))
+    _apply(first, _epub_book(4, "cd"))
+    first.close()
+    copy = _import(library, _epub_book(3), copy=True)
+    copy.close()
+    (library.create_local_project(_local_meta())).close()
+
+    def found(book):
+        return [(m.path, m.exact) for m in library.find_epub_matches(book)]
+
+    assert sorted(found(_epub_book(3))) == sorted([(first.path, True), (copy.path, True)])
+    assert found(_epub_book(4, "cd")) == [(first.path, True), (copy.path, False)]
+    assert {exact for _, exact in found(_epub_book(6, "ef"))} == {False}
+    stranger = _epub_book(3, "99", title="Khác")
+    for chapter in stranger.chapters[1:]:
+        chapter.text += "异"
+    assert found(stranger) == []
+
+    (copy.path / "meta.json").write_text("{", encoding="utf-8")
+    assert found(_epub_book(4, "cd")) == [(first.path, True)]

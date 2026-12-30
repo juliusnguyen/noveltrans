@@ -102,9 +102,14 @@ class EpubImportDialog(QDialog):
 
     def chapters(self) -> list[tuple[str, str]]:
         """The ticked `(title, text)` chapters, in reading order."""
+        chapters = self._book.chapters
+        return [(chapters[row].title, chapters[row].text) for row in self.chosen()]
+
+    def chosen(self) -> list[int]:
+        """Positions in `book.chapters` of the ticked ones."""
         return [
-            (chapter.title, chapter.text)
-            for row, chapter in enumerate(self._book.chapters)
+            row
+            for row in range(self.chapter_list.count())
             if self.chapter_list.item(row).checkState() == Qt.CheckState.Checked
         ]
 
