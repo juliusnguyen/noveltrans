@@ -3548,7 +3548,7 @@ class VideoWorker(PausableWorker):
                         written += 1
                         self.file_done.emit(str(out_path))
                     except MergeCancelled:
-                        break  # user stopped — partial files kept, not an error
+                        break  # user stopped — finished parts kept, not an error
                     except TtsError as exc:
                         self.failed.emit(str(exc))
                         return
