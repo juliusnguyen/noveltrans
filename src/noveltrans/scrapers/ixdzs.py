@@ -6,6 +6,8 @@ Full TOC:     POST /novel/clist/ {bid} -> JSON
 
 Chapter pages sit behind a trivial JS challenge: the first response embeds a
 token and reloads itself with ?challenge=<token>, which sets a session cookie.
+Since 2026-12 they also answer with a "Loading..." page whose script sets a `__cn_v`
+cookie (client IP + two numbers in base 36, valid for a day) and reloads.
 
 The origin intermittently answers a chapter with an empty 200 and the CDN caches it,
 so the bare URL then stays empty (seen on /read/664508/p91, p943, p944). Any extra
@@ -27,8 +29,25 @@ from noveltrans.scrapers import register
 from noveltrans.scrapers.base import Http2Client, HttpClient, SiteAdapter
 
 _CHALLENGE_RE = re.compile(r'token = "([^"]+)"')
+_COOKIE_CHECK_TITLE = "<title>Loading...</title>"
+# The numbers and the IP in the script of the "Loading..." page.
+_COOKIE_CHECK_RE = re.compile(
+    r'\((\d+)\)\.toString\(36\)\s*\+\s*\((\d+)\)\.toString\(36\);\s*'
+    r'document\.cookie\s*=\s*"__cn_v=([0-9A-Fa-f.:]+)"\s*\+\s*"_"\s*\+\s*s\b'
+)
+# The cookie check, the token challenge, then the page itself.
+_MAX_PAGE_REQUESTS = 3
 # Pause before each cache-busted retry of an empty chapter page.
 _EMPTY_RETRY_WAITS = (0.0, 3.0, 8.0)
+
+
+def _base36(n: int) -> str:
+    """`n` as JavaScript's Number.toString(36) writes it (n >= 0)."""
+    digits = ""
+    while n:
+        n, rest = divmod(n, 36)
+        digits = "0123456789abcdefghijklmnopqrstuvwxyz"[rest] + digits
+    return digits or "0"
 
 
 @register
@@ -48,18 +67,33 @@ class IxdzsAdapter(SiteAdapter):
         super().__init__(client)
 
     def _get_html(self, url: str, params: dict[str, str] | None = None) -> str:
-        """GET a page, transparently solving the ?challenge= redirect.
+        """GET a page, transparently passing the site's two browser checks.
 
-        `params` go on every request, the challenge reload included.
+        They can come in either order. `params` go on every request, reloads included.
         """
         params = dict(params or {})
-        html = self.client.get_html(url, params=params or None)
-        match = _CHALLENGE_RE.search(html)
-        if match and "正在验证" in html:
-            html = self.client.get_html(url, params={**params, "challenge": match.group(1)})
-            if _CHALLENGE_RE.search(html) and "正在验证" in html:
-                raise ScrapeError("Could not pass the site's browser verification", url)
-        return html
+        for _ in range(_MAX_PAGE_REQUESTS):
+            html = self.client.get_html(url, params=params or None)
+            if _COOKIE_CHECK_TITLE in html and "document.cookie" in html:
+                match = _COOKIE_CHECK_RE.search(html)
+                if match is None:
+                    raise ScrapeError(
+                        "The site's browser check has changed — the ixdzs adapter needs an update",
+                        url,
+                    )
+                first, second, ip = match.groups()
+                self.client.set_cookie(
+                    "__cn_v",
+                    f"{ip}_{_base36(int(first))}{_base36(int(second))}",
+                    domain=urlparse(url).hostname or "",
+                )
+                continue
+            match = _CHALLENGE_RE.search(html)
+            if match and "正在验证" in html:
+                params["challenge"] = match.group(1)
+                continue
+            return html
+        raise ScrapeError("Could not pass the site's browser verification", url)
 
     @staticmethod
     def _bid(url: str) -> str:
