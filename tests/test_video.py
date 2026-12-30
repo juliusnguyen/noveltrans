@@ -6,6 +6,7 @@ skipped when ffmpeg is absent.
 
 from __future__ import annotations
 
+import contextlib
 import shutil
 import subprocess
 
@@ -633,6 +634,13 @@ class TestVideoFonts:
 
 
 class TestRenderArgv:
+    @pytest.fixture(autouse=True)
+    def _fake_ffmpeg_writes_nothing(self, monkeypatch):
+        """No encoder runs here, so there is no finished file to move into place."""
+        import noveltrans.tts.video as video
+
+        monkeypatch.setattr(video, "_unfinished_output", contextlib.nullcontext)
+
     def test_render_command_uses_bars_and_drops_stillimage(self, tmp_path, monkeypatch):
         # Capture the ffmpeg render argv without running ffmpeg.
         import noveltrans.tts.video as video

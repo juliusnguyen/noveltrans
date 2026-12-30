@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 from dataclasses import replace
 import subprocess
+import sys
+import time
 from importlib import resources
 from pathlib import Path
 
@@ -578,3 +581,89 @@ def test_ass_font_measures_at_the_libass_em(family):
     win = _win_height(path)
     assert 1.0 < win < 1.7
     assert ass_font(path, 60).size == round(60 / win)
+
+
+# -- an interrupted render never looks finished ----------------------------------
+
+
+def test_unfinished_output_replaces_the_video_only_on_success(tmp_path):
+    out = tmp_path / "part.mp4"
+    out.write_bytes(b"old")
+    with pytest.raises(video.MergeCancelled):
+        with video._unfinished_output(out) as work:
+            work.write_bytes(b"half")
+            raise video.MergeCancelled()
+    assert out.read_bytes() == b"old" and list(tmp_path.iterdir()) == [out]
+
+    with video._unfinished_output(out) as work:
+        assert work.suffix != ".mp4"
+        work.write_bytes(b"new")
+    assert out.read_bytes() == b"new" and list(tmp_path.iterdir()) == [out]
+
+
+def test_unfinished_output_does_not_share_a_file_with_an_orphaned_encoder(tmp_path):
+    out = tmp_path / "part.mp4"
+    with (tmp_path / "part.rendering").open("wb") as orphan:
+        with video._unfinished_output(out) as work:
+            work.write_bytes(b"new")
+            orphan.write(b"stale frames")
+            orphan.flush()
+    assert out.read_bytes() == b"new"
+
+
+@needs_ffmpeg
+def test_run_ffmpeg_reports_a_feeder_value_error(tmp_path):
+    """It used to be taken for a closed pipe, leaving a frozen avatar and no message."""
+    def feed(stdin):
+        stdin.write(bytes(16 * 16 * 4))
+        raise ValueError("bad pose")
+
+    with pytest.raises(video.TtsError, match="bad pose"):
+        video._run_ffmpeg(
+            ["ffmpeg", "-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", "16x16",
+             "-i", "pipe:0", str(tmp_path / "out.mp4")],
+            tmp_path / "err.txt", None, 1e18, "test", feed=feed)
+
+
+_KILLED_RENDER = """
+import sys
+from pathlib import Path
+from noveltrans.tts import video
+from noveltrans.tts.merge import MergeSegment
+wav, bg, out, fonts = map(Path, sys.argv[1:])
+video.render_video([MergeSegment(path=wav, seconds=120, title="C1")], bg, out, fonts, "T",
+                   width=640, height=360, fps=15, layout=video.LAYOUT_VTUBER)
+"""
+
+
+@needs_ffmpeg
+@pytest.mark.skipif(sys.platform == "win32", reason="kills with SIGKILL")
+def test_killing_the_app_mid_render_leaves_no_video(tmp_path):
+    wav, bg, out = tmp_path / "a.wav", tmp_path / "bg.png", tmp_path / "part" / "part.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                    "sine=frequency=220:duration=120:sample_rate=24000", str(wav)], check=True)
+    Image.new("RGB", (800, 600), (40, 90, 160)).save(bg)
+    work = out.with_name("part.rendering")
+    app = subprocess.Popen([sys.executable, "-c", _KILLED_RENDER, str(wav), str(bg),
+                            str(out), str(ASSETS)], env={**os.environ, "TMPDIR": str(tmp_path)})
+    try:
+        deadline = time.monotonic() + 60
+        while not work.exists() and app.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert work.exists(), "the render never started"
+        time.sleep(0.5)
+        assert app.poll() is None, "the render finished before it could be killed"
+    finally:
+        app.kill()
+        app.wait()
+    # the orphaned ffmpeg stops with the avatar frames, far short of the 120 s of audio
+    def seconds() -> float:
+        r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                            "-of", "csv=p=0", str(work)], capture_output=True, text=True)
+        return float(r.stdout) if r.returncode == 0 and r.stdout.strip() else 0.0
+
+    deadline = time.monotonic() + 30
+    while not (length := seconds()) and time.monotonic() < deadline:
+        time.sleep(0.2)
+    assert 0 < length < 110
+    assert not out.exists()

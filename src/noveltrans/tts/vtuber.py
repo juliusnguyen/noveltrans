@@ -550,6 +550,9 @@ def vtuber_filtergraph(width: int, height: int, subs_path: Path, font_dir: Path,
                        spin_seconds: float = 8.0) -> str:
     """Inputs: 0 = the skin (looped), 2 = the avatar (RGBA), 3 = the logo disc (looped).
 
+    The video ends with the avatar's frames (`endall`): they run as long as the audio, and
+    if the app dies mid-render ffmpeg stops instead of finishing with a frozen avatar.
+
     The disc is overlaid (rotated in place when `spin_vinyl`, as in the player), then the
     avatar, then the ASS is burned."""
     lay = VtuberLayout.of(width, height, has_qr=has_qr)
@@ -562,6 +565,6 @@ def vtuber_filtergraph(width: int, height: int, subs_path: Path, font_dir: Path,
         disc = f"[0:v][3:v]overlay={lay.vinyl_x}:{lay.vinyl_y}[s0];"
     return (
         f"{disc}"
-        f"[s0][2:v]overlay={lay.avatar_x}:{lay.avatar_y}:eof_action=repeat[s1];"
+        f"[s0][2:v]overlay={lay.avatar_x}:{lay.avatar_y}:eof_action=endall[s1];"
         f"[s1]subtitles='{subs}':fontsdir='{fonts}'[v]"
     )

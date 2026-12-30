@@ -23,13 +23,15 @@ boxes — the bundled font is Latin/Vietnamese only (documented limit).
 
 from __future__ import annotations
 
+import errno
 import functools
+import os
 import re
 import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import IO
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -1050,6 +1052,34 @@ def build_video_description(
 
 # -- the ffmpeg render --------------------------------------------------------
 
+@contextmanager
+def _unfinished_output(out_path: Path) -> Iterator[Path]:
+    """The file to encode into; it becomes `out_path` only once the encode succeeded.
+
+    ffmpeg outlives the app when the app is killed or crashes, and closes its file neatly,
+    so a half-made video under the real name looked finished: the parts list showed it as
+    created and a batch run skipped it. The suffix is not `.mp4`, so nothing picks it up.
+
+    A leftover is unlinked rather than overwritten: an orphaned ffmpeg may still be
+    writing to it, and two encoders in one file corrupt it.
+    """
+    work = out_path.with_name(out_path.stem + ".rendering")
+    work.unlink(missing_ok=True)
+    try:
+        yield work
+    except BaseException:
+        work.unlink(missing_ok=True)
+        raise
+    try:
+        os.replace(work, out_path)
+    except OSError as exc:  # e.g. the old video is open in a player on Windows
+        raise TtsError(
+            f"Đã dựng xong nhưng không ghi đè được {out_path.name} ({exc}). "
+            f"Video mới nằm ở {work} — đóng chương trình đang mở video cũ rồi đổi tên "
+            "file này thành .mp4."
+        ) from exc
+
+
 def _run_ffmpeg(
     cmd: list[str],
     err_file: Path,
@@ -1082,8 +1112,12 @@ def _run_ffmpeg(
             def _feed() -> None:
                 try:
                     feed(proc.stdin)
-                except (BrokenPipeError, OSError, ValueError):
+                except BrokenPipeError:
                     pass  # ffmpeg went away (cancel, error): its own exit code says why
+                except OSError as exc:
+                    if exc.errno != errno.EINVAL:  # EINVAL: a broken pipe on Windows
+                        feed_error.append(exc)
+                        _terminate(proc)
                 except BaseException as exc:  # noqa: BLE001 — reported by the poller
                     feed_error.append(exc)
                     _terminate(proc)
@@ -1386,7 +1420,7 @@ def _render_vtuber(
                 if i % stride == 0:
                     stdin.write(renderer.render(pose).tobytes())
 
-        def _encode_cmd(enc: str) -> list[str]:
+        def _encode_cmd(enc: str, work: Path) -> list[str]:
             skin_in, avatar_in = _vtuber_inputs(skin_file, fps, lay.avatar_size, fps / stride)
             return [
                 "ffmpeg", "-y", *skin_in, "-i", str(audio_file), *avatar_in,
@@ -1396,18 +1430,20 @@ def _render_vtuber(
                                    spin_vinyl=spin_vinyl, spin_seconds=_VINYL_SPIN_SECONDS),
                 "-map", "[v]", "-map", "1:a",
                 *video_encoder_args(enc), "-r", str(fps),
-                "-c:a", "copy", "-shortest", str(out_path),
+                "-c:a", "copy", "-shortest", "-f", "mp4", str(work),
             ]
 
-        try:
-            _run_ffmpeg(_encode_cmd(encoder), err_file, cancelled, deadline, "tạo video VTuber",
-                        feed=feed)
-        except TtsError:
-            if encoder == DEFAULT_VIDEO_ENCODER:
-                raise
-            out_path.unlink(missing_ok=True)
-            _run_ffmpeg(_encode_cmd(DEFAULT_VIDEO_ENCODER), err_file, cancelled, deadline,
-                        "tạo video VTuber (đã thử lại bằng CPU sau khi GPU lỗi)", feed=feed)
+        with _unfinished_output(out_path) as work:
+            try:
+                _run_ffmpeg(_encode_cmd(encoder, work), err_file, cancelled, deadline,
+                            "tạo video VTuber", feed=feed)
+            except TtsError:
+                if encoder == DEFAULT_VIDEO_ENCODER:
+                    raise
+                work.unlink(missing_ok=True)
+                _run_ffmpeg(_encode_cmd(DEFAULT_VIDEO_ENCODER, work), err_file, cancelled,
+                            deadline, "tạo video VTuber (đã thử lại bằng CPU sau khi GPU lỗi)",
+                            feed=feed)
     finally:
         for f in (subs_file, audio_file, skin_file, vinyl_file, qr_file, err_file):
             f.unlink(missing_ok=True)
@@ -1534,7 +1570,7 @@ def render_video(
         #    at the start, frozen from the middle on). A second demuxer decouples them: the
         #    bars read the file at their own pace. Cost is one extra AAC decode of a local
         #    file — negligible next to the video encode.
-        def _encode_cmd(enc: str) -> list[str]:
+        def _encode_cmd(enc: str, work: Path) -> list[str]:
             # Input 4 exists only to feed the bars, so it is opened only when they are on.
             viz_input = ["-i", str(audio_file)] if show_bars else []
             return [
@@ -1549,22 +1585,24 @@ def render_video(
                                                 show_bars=show_bars, has_qr=has_qr),
                 "-map", "[v]", "-map", "1:a",
                 *video_encoder_args(enc), "-r", str(fps),
-                "-c:a", "copy", "-shortest", str(out_path),
+                "-c:a", "copy", "-shortest", "-f", "mp4", str(work),
             ]
 
-        try:
-            _run_ffmpeg(_encode_cmd(encoder), err_file, cancelled, deadline, "tạo video")
-        except TtsError:
-            # A GPU encoder can fail mid-run (driver hiccup, VRAM contention with another
-            # GPU app, NVENC session limit) even though it passed the capability check —
-            # one retry on CPU beats losing the whole render.
-            if encoder == DEFAULT_VIDEO_ENCODER:
-                raise
-            out_path.unlink(missing_ok=True)
-            _run_ffmpeg(
-                _encode_cmd(DEFAULT_VIDEO_ENCODER), err_file, cancelled, deadline,
-                "tạo video (đã thử lại bằng CPU sau khi GPU lỗi)",
-            )
+        with _unfinished_output(out_path) as work:
+            try:
+                _run_ffmpeg(_encode_cmd(encoder, work), err_file, cancelled, deadline,
+                            "tạo video")
+            except TtsError:
+                # A GPU encoder can fail mid-run (driver hiccup, VRAM contention with another
+                # GPU app, NVENC session limit) even though it passed the capability check —
+                # one retry on CPU beats losing the whole render.
+                if encoder == DEFAULT_VIDEO_ENCODER:
+                    raise
+                work.unlink(missing_ok=True)
+                _run_ffmpeg(
+                    _encode_cmd(DEFAULT_VIDEO_ENCODER, work), err_file, cancelled, deadline,
+                    "tạo video (đã thử lại bằng CPU sau khi GPU lỗi)",
+                )
 
         _write_sidecars(segments, out_path, novel_title)
         return out_path
