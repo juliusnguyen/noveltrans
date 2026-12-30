@@ -157,6 +157,109 @@ class TestChapterContent:
             make_adapter(empty).fetch_chapter(ref)
         assert len(seen) == 1 + len(ixdzs._EMPTY_RETRY_WAITS)
 
+
+COOKIE = "__cn_v=203.0.113.7_v2q9x7"
+
+
+class TestCookieCheck:
+    """The "Loading..." page: its script sets `__cn_v` and reloads."""
+
+    REF = ChapterRef(index=0, title=CHAPTER_TITLE, url=CHAPTER_URL)
+
+    def test_sets_the_cookie_once_and_keeps_it(self):
+        cookies = []
+
+        def handler(request):
+            cookies.append(request.headers.get("cookie"))
+            return html("chapter.html" if cookies[-1] == COOKIE else "cookie_check.html")
+
+        adapter = make_adapter(handler)
+        assert adapter.fetch_chapter(self.REF).startswith("沈月刚穿进兽世大陆")
+        assert cookies == [None, COOKIE]
+        adapter.fetch_chapter(self.REF)
+        assert cookies == [None, COOKIE, COOKIE]
+
+    @pytest.mark.parametrize("cookie_first", [True, False])
+    def test_passes_both_checks_in_either_order(self, cookie_first):
+        seen = []
+
+        def handler(request):
+            seen.append(request.url)
+            pending = []
+            if request.headers.get("cookie") != COOKIE:
+                pending.append("cookie_check.html")
+            if request.url.params.get("challenge") != CHALLENGE_TOKEN:
+                pending.append("challenge.html")
+            if not pending:
+                return html("chapter.html")
+            return html(pending[0 if cookie_first else -1])
+
+        text = make_adapter(handler).fetch_chapter(self.REF)
+        assert text.startswith("沈月刚穿进兽世大陆")
+        assert len(seen) == 3
+
+    def test_keeps_the_cache_buster(self):
+        busters = []
+
+        def handler(request):
+            buster = request.url.params.get("_")
+            if buster is None:
+                return httpx.Response(200, content=b"")
+            busters.append(buster)
+            return html("chapter.html" if request.headers.get("cookie") else "cookie_check.html")
+
+        make_adapter(handler).fetch_chapter(self.REF)
+        assert len(busters) == 2 and busters[0] == busters[1]
+
+    def test_gives_up_when_the_cookie_is_not_accepted(self):
+        seen = []
+
+        def handler(request):
+            seen.append(request.url)
+            return html("cookie_check.html")
+
+        with pytest.raises(ScrapeError, match="browser verification") as err:
+            make_adapter(handler).fetch_chapter(self.REF)
+        # waiting would not help, so it must not be taken for throttling
+        assert not isinstance(err.value, RateLimitedError)
+        assert "layout" not in str(err.value)
+        assert len(seen) == 3
+
+    def test_a_changed_script_is_named_as_such(self):
+        seen = []
+        page = load_fixture("ixdzs", "cookie_check.html").replace("toString(36)", "toString(16)")
+
+        def handler(request):
+            seen.append(request.url)
+            return httpx.Response(200, text=page)
+
+        with pytest.raises(ScrapeError, match="browser check has changed"):
+            make_adapter(handler).fetch_chapter(self.REF)
+        assert len(seen) == 1
+
+    def test_new_numbers_replace_the_old_cookie(self):
+        wanted, page = COOKIE, load_fixture("ixdzs", "cookie_check.html")
+        cookies = []
+
+        def handler(request):
+            cookies.append(request.headers.get("cookie"))
+            if cookies[-1] == wanted:
+                return html("chapter.html")
+            return httpx.Response(200, text=page)
+
+        adapter = make_adapter(handler)
+        adapter.fetch_chapter(self.REF)
+        wanted, page = "__cn_v=203.0.113.7_100", page.replace("1449873", "36").replace("1195", "0")
+        adapter.fetch_chapter(self.REF)
+        assert cookies == [None, COOKIE, COOKIE, wanted]
+
+    @pytest.mark.parametrize(
+        "n, text", [(0, "0"), (35, "z"), (36, "10"), (1449873, "v2q9"), (1195, "x7")]
+    )
+    def test_base36_matches_javascript(self, n, text):
+        assert ixdzs._base36(n) == text
+
+
 class TestHttp2Client:
     def test_sends_the_source_clients_headers_and_cookie(self):
         source = HttpClient(delay_seconds=0, cookies="a=1")

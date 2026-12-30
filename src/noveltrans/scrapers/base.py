@@ -134,6 +134,14 @@ class Http2Client(HttpClient):
             source=source,
         )
 
+    def set_cookie(self, name: str, value: str, domain: str) -> None:
+        """Add one cookie to the jar, as if `domain` had set it (replacing its old value).
+
+        httpx ignores the jar when a request carries an explicit Cookie header, so this has
+        no effect on a client that was also given a cookie string (`set_cookies`).
+        """
+        self._http.cookies.set(name, value, domain=domain, path="/")
+
     def _headers(self) -> dict[str, str]:
         session = (self._source or self)._session
         return dict(session.headers)
